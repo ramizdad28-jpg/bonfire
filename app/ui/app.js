@@ -35,6 +35,7 @@ const store = {
 let auth = store.get("auth", null); // { server, key }
 const prefs = Object.assign({
   voice: {}, pttCode: "KeyV", pttVk: 0x56, pttLabel: "V", volumes: {}, channel: null, quality: "detail", status: "",
+  sounds: true, soundVol: 0.8, pttClick: false, msgSound: true,
 }, store.get("prefs", {}));
 const savePrefs = () => store.set("prefs", prefs);
 
@@ -44,6 +45,7 @@ const S = {
   me: null, users: new Map(), channels: [], presence: {}, realtime: false,
   text: null, dms: new Map(), msgs: new Map(), more: new Map(), unread: new Map(),
   room: null, joining: false, speaking: new Set(), watching: null, typing: new Map(),
+  fresh: new Map(), // кто только что зашёл в голос и какие сообщения только что пришли (для анимации)
 };
 let ws = null, wsTimer = null, wsBackoff = 1000, rpcId = 0;
 const rpcWait = new Map();
@@ -76,16 +78,68 @@ function toast(text, ms = 4000) {
   toast.timer = setTimeout(() => t.classList.add("hidden"), ms);
 }
 
-function chirp(up) {
+function bump(id) {
+  const b = $(id); if (!b) return;
+  b.classList.remove("bump"); void b.offsetWidth; b.classList.add("bump");
+}
+
+// ---------- звуки интерфейса ----------
+// Всё синтезируется на лету (без файлов): мягкие «деревянные» тоны, тише голоса друзей.
+// Идут в тот же «Вывод звука», что и голос.
+const SFX = {
+  join:     [[523, 0], [659, .07], [784, .14]],
+  leave:    [[784, 0], [659, .07], [523, .14]],
+  peerIn:   [[587, 0], [880, .08]],
+  peerOut:  [[880, 0], [587, .08]],
+  mute:     [[440, 0, .07], [330, .05, .09]],
+  unmute:   [[330, 0, .07], [440, .05, .09]],
+  deaf:     [[392, 0, .08], [294, .06, .08], [220, .12, .12]],
+  undeaf:   [[220, 0, .08], [294, .06, .08], [392, .12, .12]],
+  msg:      [[988, 0, .12, .5]],
+  dm:       [[784, 0, .1, .6], [1175, .09, .16, .6]],
+  shareOn:  [[392, 0], [523, .06], [659, .12], [1047, .18, .2]],
+  shareOff: [[1047, 0], [659, .06], [392, .12, .14]],
+  watch:    [[659, 0, .08], [988, .06, .12]],
+  ptt:      [[1400, 0, .025, .25]],
+};
+let sfxCtx = null, sfxLast = {};
+async function sfxContext() {
+  const ctx = voice?.ctx;
+  if (ctx) return ctx;
+  if (!sfxCtx) {
+    sfxCtx = new AudioContext();
+    const out = prefs.voice?.outputId;
+    if (out && out !== "default" && sfxCtx.setSinkId) try { await sfxCtx.setSinkId(out); } catch {}
+  }
+  if (sfxCtx.state === "suspended") await sfxCtx.resume().catch(() => {});
+  return sfxCtx;
+}
+async function sfx(kind) {
+  if (!prefs.sounds) return;
+  if (kind === "ptt" && !prefs.pttClick) return;
+  if (prefs.deaf && kind !== "deaf" && kind !== "undeaf") return;
+  const now = Date.now();
+  if (now - (sfxLast[kind] || 0) < (kind === "msg" || kind === "dm" ? 900 : 120)) return;
+  sfxLast[kind] = now;
   try {
-    const ctx = voice?.ctx || (chirp.ctx ||= new AudioContext());
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.frequency.setValueAtTime(up ? 520 : 660, ctx.currentTime);
-    o.frequency.linearRampToValueAtTime(up ? 780 : 440, ctx.currentTime + 0.12);
-    g.gain.setValueAtTime(0.06, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18);
-    o.connect(g); g.connect(ctx.destination);
-    o.start(); o.stop(ctx.currentTime + 0.2);
+    const ctx = await sfxContext();
+    const vol = 0.09 * prefs.soundVol;
+    const bus = ctx.createGain(); bus.gain.value = vol;
+    const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 3200;
+    bus.connect(lp); lp.connect(ctx.destination);
+    const t0 = ctx.currentTime + 0.01;
+    for (const [f, at, len = 0.11, lvl = 1] of SFX[kind] || []) {
+      for (const [mult, type, amp] of [[1, "sine", 1], [2, "triangle", 0.18]]) {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = type; o.frequency.value = f * mult;
+        const s = t0 + at;
+        g.gain.setValueAtTime(0.0001, s);
+        g.gain.exponentialRampToValueAtTime(lvl * amp, s + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, s + len + 0.12);
+        o.connect(g); g.connect(bus);
+        o.start(s); o.stop(s + len + 0.15);
+      }
+    }
   } catch {}
 }
 
@@ -207,6 +261,8 @@ function onMessage(m) {
     case "msg": {
       const msg = m.message;
       if (S.msgs.has(msg.channel)) S.msgs.get(msg.channel).push(msg);
+      S.fresh.set("m" + msg.id, Date.now());
+      if (msg.user_id !== S.me.id && prefs.msgSound && (document.hidden || msg.channel !== S.text || isDm(msg.channel))) sfx(isDm(msg.channel) ? "dm" : "msg");
       if (isDm(msg.channel)) S.dms.set(msg.channel, msg.ts);
       S.typing.delete(msg.user_id);
       if (msg.channel === S.text) renderMessages("auto");
@@ -245,10 +301,10 @@ function onPresence(p) {
     for (const [id, st] of Object.entries(p)) {
       if (id === S.me.id) continue;
       const was = before[id]?.room === S.room, now = st.room === S.room;
-      if (now && !was) chirp(true);
-      if (was && !now) chirp(false);
+      if (now && !was) { sfx("peerIn"); S.fresh.set(id, Date.now()); }
+      if (was && !now) sfx("peerOut");
     }
-    for (const id of Object.keys(before)) if (!p[id] && before[id].room === S.room && id !== S.me.id) chirp(false);
+    for (const id of Object.keys(before)) if (!p[id] && before[id].room === S.room && id !== S.me.id) sfx("peerOut");
   }
   if (S.watching && !p[S.watching]?.screen) stopWatching();
   syncPulls();
@@ -296,11 +352,12 @@ async function joinRoom(roomId) {
     for (const [uid, v] of Object.entries(prefs.volumes)) voice.volumes.set(uid, v);
     voice.muted = !!prefs.muted;
     voice.deaf = !!prefs.deaf;
-    voice.onScreenEnded = () => { announce(); renderVoiceBar(); };
+    voice.onScreenEnded = () => { sfx("shareOff"); announce(); renderVoiceBar(); };
     await voice.join();
     S.room = roomId;
     announce();
-    chirp(true);
+    sfx("join");
+    S.fresh.set(S.me.id, Date.now());
     syncPulls();
   } catch (e) {
     toast("Не удалось подключить голос: " + e.message, 8000);
@@ -321,7 +378,7 @@ function leaveRoom(silent) {
   S.room = null;
   S.speaking.clear();
   send({ t: "voice", room: null });
-  if (!silent) chirp(false);
+  if (!silent) sfx("leave");
   renderAll();
 }
 
@@ -346,6 +403,7 @@ function onRemote(ev) {
 
 function watch(uid) {
   S.watching = uid;
+  sfx("watch");
   $("stage").classList.remove("hidden");
   $("stageTitle").textContent = `${user(uid).name} показывает экран`;
   $("stageVideo").srcObject = null;
@@ -366,8 +424,8 @@ $("leaveBtn").onclick = () => leaveRoom();
 $("shareBtn").onclick = async () => {
   if (!voice) return;
   try {
-    if (voice.screen) await voice.stopScreen();
-    else await voice.startScreen(prefs.quality);
+    if (voice.screen) { await voice.stopScreen(); sfx("shareOff"); }
+    else { await voice.startScreen(prefs.quality); sfx("shareOn"); }
   } catch (e) {
     if (e.name !== "NotAllowedError") toast("Экран: " + e.message, 6000);
   }
@@ -378,17 +436,21 @@ $("shareBtn").onclick = async () => {
 $("micBtn").onclick = () => {
   prefs.muted = !prefs.muted; savePrefs();
   voice?.setMuted(prefs.muted);
+  sfx(prefs.muted ? "mute" : "unmute"); bump("micBtn");
   announce(); renderMe(); renderChannels();
 };
 $("deafBtn").onclick = () => {
   prefs.deaf = !prefs.deaf; savePrefs();
   voice?.setDeaf(prefs.deaf);
+  sfx(prefs.deaf ? "deaf" : "undeaf"); bump("deafBtn");
   announce(); renderMe(); renderChannels();
 };
 
 // Нажми и говори: клавишу ловит приложение на Windows даже поверх игры.
 function pttChange(down) {
   if (!voice) return;
+  if (down !== pttChange.down && !prefs.muted && !prefs.deaf) sfx("ptt");
+  pttChange.down = down;
   voice.setPtt(down);
   $("micBtn").classList.toggle("talking", voice.transmitting());
 }
@@ -424,7 +486,8 @@ function renderChannels() {
         const tag = p.screen ? el("span", { class: "live" }, "ЭКРАН") :
           el("span", { class: "tag" }, p.deaf ? "без звука" : p.muted ? "мик выкл" :
             p.id !== S.me.id && (prefs.volumes[p.id] ?? 100) !== 100 ? `${prefs.volumes[p.id]}%` : "");
-        return el("button", { class: "member", onclick: (e) => friendPop(p.id, e) }, avatar(u), el("span", {}, u.name), tag);
+        const pop = Date.now() - (S.fresh.get(p.id) || 0) < 700;
+        return el("button", { class: `member ${pop ? "pop" : ""}`, onclick: (e) => friendPop(p.id, e) }, avatar(u), el("span", {}, u.name), tag);
       })));
     }
   }
@@ -528,7 +591,8 @@ function renderMessages(scroll) {
     const cont = prev && prev.user_id === m.user_id && m.ts - prev.ts < 5 * 60000 && fmtDay(prev.ts) === fmtDay(m.ts);
     const u = user(m.user_id);
     const canDel = m.user_id === S.me?.id || (S.me?.owner && !isDm(m.channel));
-    box.append(el("div", { class: `msg ${cont ? "cont" : ""}` }, avatar(u),
+    const isNew = Date.now() - (S.fresh.get("m" + m.id) || 0) < 600;
+    box.append(el("div", { class: `msg ${cont ? "cont" : ""} ${isNew ? (m.user_id === S.me?.id ? "new mine" : "new") : ""}` }, avatar(u),
       el("div", { class: "body" },
         cont ? null : el("div", { class: "head" }, el("span", { class: "who", style: `color:${u.color}` }, u.name), el("span", { class: "when" }, fmtTime(m.ts))),
         m.text ? el("div", { class: "text" }, linkify(m.text)) : null,
@@ -770,6 +834,9 @@ async function openSettings() {
     v[key] = e.target.checked; save(); const t = meterSrc(); if (t) { t.settings[key] = v[key]; await t.reapplyProcessing().catch(() => {}); }
   } }), text);
 
+  const pref = (key, text) => el("label", { class: "check" }, el("input", { type: "checkbox", checked: !!prefs[key], onchange: (e) => {
+    prefs[key] = e.target.checked; savePrefs(); if (e.target.checked) sfx(key === "msgSound" ? "msg" : key === "pttClick" ? "ptt" : "join");
+  } }), text);
   const status = el("input", { value: prefs.status, maxlength: 60, placeholder: "Например: Fallen of the Wild" });
   status.onchange = () => { prefs.status = status.value.trim(); savePrefs(); send({ t: "status", status: prefs.status }); };
   const quality = el("select", { onchange: (e) => { prefs.quality = e.target.value; savePrefs(); } },
@@ -783,6 +850,13 @@ async function openSettings() {
     el("label", {}, "Вывод звука", outSel),
     el("div", { class: "seg" }, modeBtns), pttRow, vadRow,
     check("noiseSuppression", "Шумоподавление"), check("echoCancellation", "Убирать эхо"), check("autoGainControl", "Выравнивать громкость микрофона"),
+    el("h2", {}, "Звуки"),
+    pref("sounds", "Звуки интерфейса (вход, выход, микрофон, демонстрация)"),
+    el("label", {}, "Громкость звуков", el("input", { type: "range", min: 10, max: 150, value: Math.round(prefs.soundVol * 100),
+      style: "width:100%;accent-color:var(--accent);padding:0", oninput: (e) => { prefs.soundVol = e.target.value / 100; savePrefs(); },
+      onchange: () => sfx("peerIn") })),
+    pref("msgSound", "Звук новых сообщений (в другом канале, в личке или когда окно свёрнуто)"),
+    pref("pttClick", "Тихий щелчок при нажатии «Нажми и говори»"),
     el("h2", {}, "Демонстрация экрана"), el("label", {}, "Качество", quality),
     el("h2", {}, "Профиль"), el("label", {}, "Во что играю (видят друзья)", status),
   ];

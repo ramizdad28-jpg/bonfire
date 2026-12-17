@@ -131,3 +131,50 @@ textarea{resize:none}
 .lightbox{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;cursor:zoom-out}
 .lightbox img{max-width:92vw;max-height:92vh;border-radius:8px}
 ::-webkit-scrollbar{width:10px} ::-webkit-scrollbar-thumb{background:#2F2925;border-radius:5px;border:2px solid transparent;background-clip:padding-box}
+
+/* ---------- анимации ---------- */
+.chan,.member,.person,.pill,.icon,.primary,.ghost,.win{transition:background-color .15s,color .15s,transform .12s,box-shadow .2s,outline-color .2s}
+.icon:active,.pill:active,.primary:active,.chan:active,.member:active{transform:scale(.94)}
+.icon.bump{animation:bump .32s cubic-bezier(.3,1.6,.5,1)}
+@keyframes bump{0%{transform:scale(.82)}60%{transform:scale(1.08)}100%{transform:scale(1)}}
+.icon.off svg{animation:wiggle .35s ease}
+@keyframes wiggle{25%{transform:rotate(-12deg)}50%{transform:rotate(10deg)}75%{transform:rotate(-5deg)}}
+.icon.talking{animation:talk 1.1s ease-in-out infinite}
+@keyframes talk{50%{box-shadow:0 0 0 4px rgba(127,211,164,.18)}}
+
+/* кто говорит: мягкое «дыхание» кольца */
+.avatar.speaking{animation:speak 1s ease-in-out infinite}
+@keyframes speak{0%,100%{box-shadow:0 0 0 2px var(--bg2),0 0 0 4px var(--ok)}50%{box-shadow:0 0 0 2px var(--bg2),0 0 0 5px var(--ok),0 0 14px 4px rgba(127,211,164,.35)}}
+
+/* зашёл в голос */
+.member.pop{animation:pop .45s cubic-bezier(.2,1.4,.4,1)}
+@keyframes pop{0%{opacity:0;transform:translateX(-10px) scale(.9)}100%{opacity:1;transform:none}}
+.chan.voice.joined svg{animation:flame 2.4s ease-in-out infinite}
+@keyframes flame{50%{filter:drop-shadow(0 0 4px rgba(232,135,58,.7))}}
+
+/* новые сообщения */
+.msg.new{animation:msgIn .32s cubic-bezier(.2,.9,.3,1)}
+.msg.new.mine{animation-name:msgMine}
+@keyframes msgIn{0%{opacity:0;transform:translateY(8px)}100%{opacity:1;transform:none}}
+@keyframes msgMine{0%{opacity:0;transform:translateY(8px);background:rgba(232,135,58,.12)}60%{opacity:1;transform:none;background:rgba(232,135,58,.08)}100%{background:transparent}}
+
+/* панель голоса, демонстрация, окна */
+.voice-status{animation:slideUp .3s cubic-bezier(.2,.9,.3,1)}
+.voice-status .ok .dot{animation:dot 2s ease-in-out infinite}
+@keyframes dot{50%{box-shadow:0 0 0 4px rgba(127,211,164,.2)}}
+.stage{animation:stageIn .35s cubic-bezier(.2,.9,.3,1)}
+@keyframes stageIn{0%{opacity:0;height:0;min-height:0}100%{opacity:1}}
+@keyframes slideUp{0%{opacity:0;transform:translateY(10px)}100%{opacity:1;transform:none}}
+.toast{animation:toastIn .3s cubic-bezier(.2,1.2,.4,1)}
+@keyframes toastIn{0%{opacity:0;transform:translateY(14px) scale(.96)}100%{opacity:1;transform:none}}
+.modal{animation:fade .18s ease}
+.modal .card{animation:cardIn .24s cubic-bezier(.2,1.1,.4,1)}
+@keyframes cardIn{0%{opacity:0;transform:translateY(12px) scale(.97)}100%{opacity:1;transform:none}}
+.popover{animation:cardIn .18s cubic-bezier(.2,1.1,.4,1)}
+.lightbox{animation:fade .18s ease} .lightbox img{animation:cardIn .25s cubic-bezier(.2,1.1,.4,1)}
+@keyframes fade{0%{opacity:0}100%{opacity:1}}
+.login .card{animation:cardIn .4s cubic-bezier(.2,1.1,.4,1)}
+.typing{transition:opacity .2s}
+.update .link{animation:dot 2s ease-in-out infinite;border-radius:6px}
+
+@media (prefers-reduced-motion: reduce){*{animation:none !important;transition:none !important}}
