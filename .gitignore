@@ -1,0 +1,9 @@
+target/
+node_modules/
+.wrangler/
+# Секреты: никогда не коммитить
+*.key
+.env*
+.dev.vars
+*.pem
+app/src-tauri/gen/

@@ -1,0 +1,24 @@
+name = "bonfire"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Один «дом» на всю компанию: пользователи, каналы, история чата, кто где в голосе.
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]
+
+# Картинки из чата.
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "bonfire-media"
+
+[vars]
+REALTIME_APP_ID = "CHANGE-ME"
+
+# Секреты ставятся в панели Cloudflare или `wrangler secret put`, НЕ сюда:
+#   REALTIME_APP_SECRET — токен приложения Realtime (SFU)
+#   OWNER_SETUP_CODE    — любой длинный пароль; им владелец входит первый раз

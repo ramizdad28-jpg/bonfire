@@ -1,0 +1,7 @@
+{
+  "name": "bonfire-worker",
+  "private": true,
+  "type": "module",
+  "scripts": { "deploy": "wrangler deploy", "check": "node --check src/index.js" },
+  "devDependencies": { "wrangler": "^4" }
+}
