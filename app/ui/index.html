@@ -25,10 +25,10 @@
   <section id="login" class="login hidden">
     <form id="loginForm" class="card">
       <h1>Добро пожаловать к костру</h1>
-      <p class="muted">Вставь приглашение от друга целиком (там адрес сервера и код) и придумай имя.</p>
-      <label>Приглашение<textarea id="loginInvite" rows="3" placeholder="https://bonfire….workers.dev  ·  код ABCD…" required></textarea></label>
-      <label>Твоё имя<input id="loginName" maxlength="24" required placeholder="Как тебя звать"></label>
+      <p class="muted">Сюда пускают только своих. Вставь личный ключ, который тебе выдали (начинается с bf-). Имя уже привязано к ключу.</p>
+      <label>Ключ<input id="loginKey" required autocomplete="off" spellcheck="false" placeholder="bf-…"></label>
       <button class="primary" type="submit">Войти</button>
+      <p class="muted tiny">Ключ личный: не пересылай его другим. Если он попадёт к чужим, попроси новый, старый отзовут.</p>
       <p class="error" id="loginError"></p>
     </form>
   </section>
@@ -40,6 +40,8 @@
       <div id="voiceList"></div>
       <div class="section">ТЕКСТОВЫЕ</div>
       <div id="textList"></div>
+      <div class="section" id="dmTitle">ЛИЧНЫЕ</div>
+      <div id="dmList"></div>
       <div id="ownerTools" class="owner hidden">
         <button class="ghost small" id="addText">+ текстовый канал</button>
         <button class="ghost small" id="addVoice">+ голосовая комната</button>
@@ -70,7 +72,7 @@
 
     <section class="chat">
       <div class="chat-head">
-        <span class="hash">#</span><span class="title" id="chanName"></span>
+        <span class="hash" id="chanHash">#</span><span class="title" id="chanName"></span>
         <span class="spacer"></span>
         <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           <input id="searchInput" placeholder="Поиск по истории" aria-label="Поиск по истории"></label>
@@ -95,8 +97,6 @@
       <div id="onlineList"></div>
       <div class="section" id="offlineTitle">НЕ В СЕТИ</div>
       <div id="offlineList"></div>
-      <div class="spacer"></div>
-      <button class="ghost hidden" id="inviteBtn">+ Пригласить друга</button>
     </aside>
   </main>
 

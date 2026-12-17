@@ -51,6 +51,12 @@ fn key_down(_vk: u32) -> bool {
     false
 }
 
+/// Адрес сервера Bonfire, вшитый при сборке (server.txt).
+#[tauri::command]
+fn server() -> &'static str {
+    include_str!("../server.txt").trim()
+}
+
 #[tauri::command]
 fn version() -> &'static str {
     VERSION
@@ -182,7 +188,7 @@ fn main() {
             ptt_thread(app.handle().clone(), vk);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![set_ptt, version, open_url, check_update, install_update])
+        .invoke_handler(tauri::generate_handler![set_ptt, server, version, open_url, check_update, install_update])
         .run(tauri::generate_context!())
         .expect("не удалось запустить Bonfire");
 }

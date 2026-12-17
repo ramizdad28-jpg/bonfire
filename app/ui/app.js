@@ -42,7 +42,7 @@ const savePrefs = () => store.set("prefs", prefs);
 
 const S = {
   me: null, users: new Map(), channels: [], presence: {}, realtime: false,
-  text: null, msgs: new Map(), more: new Map(), unread: new Map(),
+  text: null, dms: new Map(), msgs: new Map(), more: new Map(), unread: new Map(),
   room: null, joining: false, speaking: new Set(), watching: null, typing: new Map(),
 };
 let ws = null, wsTimer = null, wsBackoff = 1000, rpcId = 0;
@@ -58,6 +58,9 @@ const fmtDay = (ts) => {
   return d.toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
 };
 const user = (id) => S.users.get(id) || { id, name: "?", color: "#5A524B" };
+const isDm = (ch) => typeof ch === "string" && ch.startsWith("dm:");
+const dmWith = (uid) => "dm:" + [S.me.id, uid].sort().join(":");
+const dmOther = (ch) => ch.split(":").slice(1).find((id) => id !== S.me.id) || S.me.id;
 const initial = (name) => (name || "?").trim().charAt(0).toUpperCase();
 const avatar = (u, extra = "") => {
   const a = el("span", { class: `avatar ${extra}`, "data-uid": u.id, style: `background:${u.color}` }, initial(u.name));
@@ -99,35 +102,32 @@ if (T) {
 
 // ---------- вход ----------
 
-function parseInvite(text) {
-  const url = (text.match(/https?:\/\/[^\s]+/) || [])[0];
-  const code = (text.match(/код[:\s]+([A-Za-z0-9_-]+)/i) || [])[1] || text.replace(url || "", "").trim().split(/\s+/).pop();
-  return { server: url ? url.replace(/\/+$/, "") : null, code };
+// Адрес сервера вшит в приложение при сборке (src-tauri/server.txt).
+// В браузере для разработки можно вставить «адрес ключ» одной строкой.
+async function serverUrl(text) {
+  const typed = (text.match(/https?:\/\/[^\s]+/) || [])[0];
+  if (typed) return typed.replace(/\/+$/, "");
+  const s = await invoke("server").catch(() => "");
+  return /^https:\/\//.test(s) ? s.replace(/\/+$/, "") : null;
 }
 
 $("loginForm").onsubmit = async (e) => {
   e.preventDefault();
-  const { server, code } = parseInvite($("loginInvite").value);
-  const name = $("loginName").value.trim();
+  const text = $("loginKey").value.trim();
+  const key = (text.match(/bf-[0-9a-f]{48}/) || [])[0];
   $("loginError").textContent = "";
-  if (!server || !code) { $("loginError").textContent = "Не вижу в приглашении адрес сервера и код"; return; }
-  try {
-    const r = await fetch(server + "/api/redeem", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code, name }),
-    });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.error || r.status);
-    auth = { server, key: data.key };
-    store.set("auth", auth);
-    start();
-  } catch (err) {
-    $("loginError").textContent = "Не получилось: " + err.message;
-  }
+  if (!key) { $("loginError").textContent = "Это не похоже на ключ Bonfire: он начинается с bf- и дальше 48 знаков"; return; }
+  const server = await serverUrl(text);
+  if (!server) { $("loginError").textContent = "В этой сборке не указан адрес сервера"; return; }
+  auth = { server, key };
+  store.set("auth", auth);
+  start();
 };
 
-function showLogin() {
+function showLogin(err) {
   $("login").classList.remove("hidden");
   $("main").classList.add("hidden");
+  $("loginError").textContent = err || "";
 }
 
 // ---------- соединение ----------
@@ -149,9 +149,10 @@ function connect() {
     for (const [, w] of rpcWait) w.reject(new Error("связь пропала"));
     rpcWait.clear();
     if (e.code === 4003) {
-      toast("Ключ больше не действует. Попроси новое приглашение.", 10000);
+      if (voice) { voice.leave(); voice = null; }
+      S.room = null;
       store.set("auth", null); auth = null;
-      return showLogin();
+      return showLogin("Ключ не подходит или его отозвали. Попроси новый.");
     }
     const wasRoom = S.room;
     if (voice) { voice.leave(); voice = null; }
@@ -182,8 +183,9 @@ function onMessage(m) {
       S.me = m.me; S.realtime = m.realtime;
       S.users = new Map(m.users.map((u) => [u.id, u]));
       S.channels = m.channels; S.presence = m.presence;
+      S.dms = new Map((m.dms || []).map((d) => [d.channel, d.ts]));
       const texts = S.channels.filter((c) => c.kind === "text");
-      S.text = texts.find((c) => c.id === prefs.channel)?.id || texts[0]?.id;
+      S.text = texts.find((c) => c.id === prefs.channel)?.id || (S.dms.has(prefs.channel) ? prefs.channel : texts[0]?.id);
       S.msgs.clear();
       send({ t: "history", channel: S.text });
       if (prefs.status) send({ t: "status", status: prefs.status });
@@ -205,12 +207,14 @@ function onMessage(m) {
     case "msg": {
       const msg = m.message;
       if (S.msgs.has(msg.channel)) S.msgs.get(msg.channel).push(msg);
+      if (isDm(msg.channel)) S.dms.set(msg.channel, msg.ts);
       S.typing.delete(msg.user_id);
       if (msg.channel === S.text) renderMessages("auto");
       else { S.unread.set(msg.channel, (S.unread.get(msg.channel) || 0) + 1); renderChannels(); }
       if (msg.user_id !== S.me.id && (document.hidden || msg.channel !== S.text)) {
-        toast(`${user(msg.user_id).name}: ${msg.text || "картинка"}`);
+        toast(`${isDm(msg.channel) ? "Лично от " : ""}${user(msg.user_id).name}: ${msg.text || "картинка"}`);
       }
+      if (isDm(msg.channel)) renderChannels();
       break;
     }
     case "msg_deleted":
@@ -221,7 +225,6 @@ function onMessage(m) {
       if (m.channel === S.text) { S.typing.set(m.user, Date.now()); renderTyping(); }
       break;
     case "search": showSearch(m); break;
-    case "invite": showInvite(m.code); break;
     case "rtc": {
       const w = rpcWait.get(m.id);
       if (!w) return;
@@ -430,6 +433,18 @@ function renderChannels() {
     tl.append(el("button", { class: `chan ${S.text === c.id ? "active" : ""}`, "data-id": c.id, onclick: () => openText(c.id) },
       el("span", { class: "hash" }, "#"), c.name, n ? el("span", { class: "badge" }, String(n)) : null));
   }
+  const dl = $("dmList");
+  dl.replaceChildren();
+  const dms = [...S.dms].sort((a, b) => b[1] - a[1]);
+  if (S.text && isDm(S.text) && !S.dms.has(S.text)) dms.unshift([S.text, Date.now()]);
+  for (const [ch] of dms) {
+    const u = user(dmOther(ch));
+    if (u.gone) continue;
+    const n = S.unread.get(ch);
+    dl.append(el("button", { class: `chan ${S.text === ch ? "active" : ""}`, "data-dm": ch, onclick: () => openText(ch) },
+      avatar(u), el("span", {}, u.name), n ? el("span", { class: "badge" }, String(n)) : null));
+  }
+  $("dmTitle").classList.toggle("hidden", !dl.childNodes.length);
   $("ownerTools").classList.toggle("hidden", !S.me?.owner);
   renderVoiceBar();
 }
@@ -452,7 +467,6 @@ function renderMe() {
     mode === "ptt" ? `Говорить: ${prefs.pttLabel}` : "Говорю по голосу";
   $("micBtn").classList.toggle("off", !!prefs.muted);
   $("deafBtn").classList.toggle("off", !!prefs.deaf);
-  $("inviteBtn").classList.toggle("hidden", !S.me.owner);
 }
 
 function renderPeople() {
@@ -460,6 +474,7 @@ function renderPeople() {
   on.replaceChildren(); off.replaceChildren();
   let nOn = 0, nOff = 0;
   for (const u of S.users.values()) {
+    if (u.gone) continue;
     const p = S.presence[u.id];
     if (p) {
       nOn++;
@@ -495,9 +510,11 @@ function linkify(text) {
 
 function renderMessages(scroll) {
   const box = $("messages");
-  const ch = S.channels.find((c) => c.id === S.text);
-  $("chanName").textContent = ch?.name || "";
-  $("msgInput").placeholder = ch ? `Написать в #${ch.name}… (картинку можно просто вставить)` : "";
+  const dm = isDm(S.text) && S.me;
+  const ch = dm ? { name: user(dmOther(S.text)).name } : S.channels.find((c) => c.id === S.text);
+  $("chanHash").textContent = dm ? "@" : "#";
+  $("chanName").textContent = ch ? ch.name + (dm ? " · личный чат" : "") : "";
+  $("msgInput").placeholder = ch ? (dm ? "Личное сообщение…" : `Написать в #${ch.name}… (картинку можно просто вставить)`) : "";
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   const prevH = box.scrollHeight, prevTop = box.scrollTop;
   box.replaceChildren();
@@ -510,7 +527,7 @@ function renderMessages(scroll) {
     if (!prev || fmtDay(prev.ts) !== fmtDay(m.ts)) box.append(el("div", { class: "day" }, fmtDay(m.ts)));
     const cont = prev && prev.user_id === m.user_id && m.ts - prev.ts < 5 * 60000 && fmtDay(prev.ts) === fmtDay(m.ts);
     const u = user(m.user_id);
-    const canDel = m.user_id === S.me?.id || S.me?.owner;
+    const canDel = m.user_id === S.me?.id || (S.me?.owner && !isDm(m.channel));
     box.append(el("div", { class: `msg ${cont ? "cont" : ""}` }, avatar(u),
       el("div", { class: "body" },
         cont ? null : el("div", { class: "head" }, el("span", { class: "who", style: `color:${u.color}` }, u.name), el("span", { class: "when" }, fmtTime(m.ts))),
@@ -604,10 +621,10 @@ function showSearch(m) {
   const body = el("div", { class: "card" }, el("h2", {}, `Поиск: «${m.q}»`),
     m.messages.length ? null : el("p", { class: "muted" }, "Ничего не нашлось"),
     m.messages.map((x) => {
-      const ch = S.channels.find((c) => c.id === x.channel);
+      const where = isDm(x.channel) ? `лично с ${user(dmOther(x.channel)).name}` : "#" + (S.channels.find((c) => c.id === x.channel)?.name || "?");
       return el("button", { class: "person", onclick: () => { closeModal(); openText(x.channel); } },
         avatar(user(x.user_id)), el("div", { class: "info" },
-          el("div", { class: "nm" }, `${user(x.user_id).name} · #${ch?.name || "?"} · ${fmtDay(x.ts)} ${fmtTime(x.ts)}`),
+          el("div", { class: "nm" }, `${user(x.user_id).name} · ${where} · ${fmtDay(x.ts)} ${fmtTime(x.ts)}`),
           el("div", { class: "st" }, x.text || "картинка")));
     }),
     el("button", { class: "pill", onclick: closeModal }, "Закрыть"));
@@ -641,12 +658,8 @@ function friendPop(uid, e) {
     kids.push(label, range);
   }
   const row = el("div", { class: "row" });
+  if (uid !== S.me.id) row.append(el("button", { class: "pill", onclick: () => { closePop(); openText(dmWith(uid)); } }, "Написать лично"));
   if (p?.screen && S.room && p.room === S.room && uid !== S.me.id) row.append(el("button", { class: "pill", onclick: () => { closePop(); watch(uid); } }, "Смотреть экран"));
-  if (S.me.owner && uid !== S.me.id) {
-    row.append(el("button", { class: "pill danger", onclick: () => {
-      if (confirm(`Удалить ${u.name}? Его ключ перестанет работать.`)) send({ t: "remove_user", id: uid }); closePop();
-    } }, "Удалить"));
-  }
   if (row.childNodes.length) kids.push(row);
   pop.replaceChildren(...kids);
   pop.classList.remove("hidden");
@@ -667,16 +680,6 @@ function closeModal() {
 $("modal").addEventListener("mousedown", (e) => { if (e.target === $("modal")) closeModal(); });
 addEventListener("keydown", (e) => { if (e.key === "Escape" && !capturing) { closeModal(); closePop(); } });
 
-function showInvite(code) {
-  const text = `Bonfire: ${auth.server}  код: ${code}`;
-  openModal(el("div", { class: "card" }, el("h2", {}, "Приглашение"),
-    el("p", { class: "muted" }, "Отправь другу это целиком. Код работает один раз, после входа у друга будет свой ключ."),
-    el("div", { class: "code" }, text),
-    el("div", { class: "row" },
-      el("button", { class: "primary", onclick: () => { navigator.clipboard.writeText(text); toast("Скопировано"); } }, "Скопировать"),
-      el("button", { class: "pill", onclick: closeModal }, "Закрыть"))));
-}
-$("inviteBtn").onclick = () => send({ t: "invite" });
 $("addText").onclick = () => { const n = prompt("Название текстового канала"); if (n) send({ t: "add_channel", kind: "text", name: n }); };
 $("addVoice").onclick = () => { const n = prompt("Название голосовой комнаты"); if (n) send({ t: "add_channel", kind: "voice", name: n }); };
 
@@ -785,12 +788,11 @@ async function openSettings() {
   ];
   if (S.me.owner) {
     kids.push(el("h2", {}, "Сервер"), el("div", { class: "row" },
-      el("button", { class: "pill", onclick: () => send({ t: "invite" }) }, "Создать приглашение"),
-      el("span", { class: "muted small" }, "Каналы добавляются кнопками слева, удаление — правой кнопкой по каналу")));
+      el("span", { class: "muted small" }, "Ты админ: каналы добавляются кнопками слева, удаляются правой кнопкой по каналу. Ключи друзьям выдаются в меню fotw-publish, пункт 8.")));
   }
   kids.push(el("div", { class: "row" },
     el("button", { class: "pill danger", onclick: () => {
-      if (!confirm("Выйти из аккаунта на этом компьютере? Чтобы войти снова, понадобится новое приглашение.")) return;
+      if (!confirm("Выйти на этом компьютере? Чтобы войти снова, понадобится твой ключ.")) return;
       store.set("auth", null); location.reload();
     } }, "Выйти из аккаунта"),
     el("span", { class: "spacer" }), el("span", { class: "muted tiny", id: "verLabel" }),

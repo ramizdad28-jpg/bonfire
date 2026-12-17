@@ -14,6 +14,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Адрес сервера указан
+        shell: bash
+        run: |
+          if ! grep -Eq '^https://' app/src-tauri/server.txt; then
+            echo "::error::впиши адрес воркера в app/src-tauri/server.txt"; exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

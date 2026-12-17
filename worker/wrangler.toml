@@ -11,6 +11,11 @@ class_name = "Hub"
 tag = "v1"
 new_sqlite_classes = ["Hub"]
 
+# Ключи друзей: тот же бакет, что у игры, файл _admin/bonfire-keys.json (сервер его только читает).
+[[r2_buckets]]
+binding = "KEYS"
+bucket_name = "fotw-builds"
+
 # Картинки из чата.
 [[r2_buckets]]
 binding = "MEDIA"
@@ -21,4 +26,3 @@ REALTIME_APP_ID = "CHANGE-ME"
 
 # Секреты ставятся в панели Cloudflare или `wrangler secret put`, НЕ сюда:
 #   REALTIME_APP_SECRET — токен приложения Realtime (SFU)
-#   OWNER_SETUP_CODE    — любой длинный пароль; им владелец входит первый раз
