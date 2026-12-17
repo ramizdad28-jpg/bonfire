@@ -22,7 +22,7 @@ binding = "MEDIA"
 bucket_name = "bonfire-media"
 
 [vars]
-REALTIME_APP_ID = "CHANGE-ME"
+REALTIME_APP_ID = "8569e6497e7cfa5243cc0057d5bd07ac"
 
 # Секреты ставятся в панели Cloudflare или `wrangler secret put`, НЕ сюда:
-#   REALTIME_APP_SECRET — токен приложения Realtime (SFU)
+#   REALTIME_APP_SECRET — токен приложения Realtime (SFU), уже выставлен при первом деплое
