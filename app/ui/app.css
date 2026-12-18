@@ -226,3 +226,14 @@ button:focus-visible{outline:2px solid #99cfff;outline-offset:-2px}button:disabl
 @media(max-width:1050px){.rooms{width:235px}.search input{width:106px}.chat-head{gap:6px;padding:0 14px}}
 
 .chan .online{position:absolute;bottom:-2px;right:-2px;width:10px;height:10px;border-radius:50%;background:var(--ok);border:2px solid var(--bg2)}.chan .grow,.pick .grow{flex:1}.chat-head .title{max-width:45%}.chat-head .search{width:clamp(128px,16vw,220px)}.pick{overflow-wrap:anywhere}
+
+/* Zareg */
+:root{--accent:#84efc6;--ok:#70eebf}
+.titlebar{height:42px;gap:8px}.titlebar .logo{width:30px;height:30px}.titlebar .brand{font-size:18px;font-weight:700;letter-spacing:-.4px}
+.helloLogo{width:88px;height:88px;align-self:center;object-fit:contain;display:block;margin:0 auto 6px}
+.welcome .helloLogo{width:100px;height:100px;margin-bottom:16px}
+.login .card{padding:32px;gap:16px;border-radius:26px}.login h1,.login p{text-align:center}.login h1{font-size:24px;letter-spacing:-.5px}
+.login p.tiny{font-size:12px}.login .error:empty{display:none}.login .primary,#call:not(.danger),.composer .icon.accent,.welcome .primary{background:#80efc5;color:#14251e;font-weight:600}
+#call:not(.danger):hover,.composer .icon.accent:hover,.primary:hover{background:#a2ffdc}
+.groupPic{background:#483653;color:#e3bcff}.chan.active{background:#c499ff21}
+.msg.own{background:#383043}.msg.own .when{color:#c8b7d5}.msg .text a{color:#8fe8ce}

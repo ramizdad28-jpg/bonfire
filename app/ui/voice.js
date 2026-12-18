@@ -342,7 +342,7 @@ export class Voice {
       audio: true,
     });
     return this.queue(async () => {
-      if (!this.pc) { stream.getTracks().forEach((t) => t.stop()); throw new Error("сначала зайди в голосовую комнату"); }
+      if (!this.pc) { stream.getTracks().forEach((t) => t.stop()); throw new Error("сначала зайди в звонок"); }
       const v = stream.getVideoTracks()[0];
       const a = stream.getAudioTracks()[0];
       v.contentHint = quality === "smooth" ? "motion" : "detail";

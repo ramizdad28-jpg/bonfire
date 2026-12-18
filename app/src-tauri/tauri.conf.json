@@ -1,14 +1,14 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Bonfire",
-  "version": "0.3.0",
+  "productName": "Zareg",
+  "version": "0.3.1",
   "identifier": "com.ramveric.bonfire",
   "build": { "frontendDist": "../ui" },
   "app": {
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Bonfire", "width": 1280, "height": 800, "minWidth": 960, "minHeight": 600,
+        "title": "Zareg", "width": 1280, "height": 800, "minWidth": 960, "minHeight": 600,
         "resizable": true, "decorations": false, "center": true,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required"
       }
@@ -21,6 +21,6 @@
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico", "icons/icon.png"],
-    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" }, "nsis": { "installMode": "currentUser" } }
+    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" }, "nsis": { "installMode": "currentUser", "template": "installer.nsi", "installerIcon": "icons/icon.ico" } }
   }
 }

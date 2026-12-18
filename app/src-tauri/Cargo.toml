@@ -1,8 +1,8 @@
 [package]
 name = "bonfire"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
-description = "Голосовой чат для своей компании"
+description = "Zareg — чаты и звонки для друзей"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

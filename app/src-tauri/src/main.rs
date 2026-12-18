@@ -155,7 +155,7 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
         return Err("установщик пришёл повреждённым, попробуй ещё раз".into());
     }
     let sig = http()?.get(format!("{}.sig", rel.url)).send().await.and_then(|r| r.error_for_status())
-        .map_err(|_| "Не удалось получить подпись Bonfire")?.text().await.map_err(|e| e.to_string())?;
+        .map_err(|_| "Не удалось получить подпись Zareg")?.text().await.map_err(|e| e.to_string())?;
     check_signature(include_str!("../update.pub"), &rel.version, &data, &sig)?;
     use std::io::Write;
     let mut tmp = tempfile::Builder::new().prefix("verified-").suffix(".exe").tempfile()
@@ -235,5 +235,5 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![protect_login, restore_login, set_ptt, server, version, open_url, check_update, install_update])
         .run(tauri::generate_context!())
-        .expect("не удалось запустить Bonfire");
+        .expect("не удалось запустить Zareg");
 }
