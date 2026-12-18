@@ -936,7 +936,7 @@ function openModal(card) {
 }
 function closeModal() {
   $("modal").classList.add("hidden");
-  if (settingsOpen) { settingsOpen = false; if (!voice) testVoice?.stopTest(); clearInterval(testTimer); testVoice = null; }
+  if (settingsOpen) { settingsOpen = false; testVoice?.stopTest(); clearInterval(testTimer); testVoice = null; }
 }
 $("modal").addEventListener("mousedown", (e) => { if (e.target === $("modal")) closeModal(); });
 addEventListener("keydown", (e) => { if (e.key === "Escape" && !capturing) { closeModal(); closePop(); } });
@@ -972,20 +972,17 @@ async function devices() {
 }
 
 async function openSettings() {
+  if(settingsOpen)return;
   settingsOpen = true;
   const v = Object.assign({ inputId: "default", outputId: "default", mode: "ptt", vadThreshold: 18,
     noiseSuppression: true, echoCancellation: true, autoGainControl: true }, prefs.voice);
-  // Шкала микрофона работает и без звонка.
-  if (!voice) {
-    testVoice = new Voice({ rtc, me: S.me.id });
-    Object.assign(testVoice.settings, v);
-    try { await testVoice.startTest(); } catch (e) { toast("Микрофон недоступен: " + e.message, 6000); }
-  }
+  let startProbe;
   const meterSrc = () => voice || testVoice;
   clearInterval(testTimer);
   testTimer = setInterval(() => { if (!voice && testVoice) updateMeter(testVoice.micLevel()); }, 60);
 
   const { inputs, outputs } = await devices();
+  if(!settingsOpen)return;
   const opt = (list, cur) => [el("option", { value: "default" }, "Как в Windows"),
     ...list.filter((d) => d.deviceId !== "default" && d.deviceId !== "communications")
       .map((d) => el("option", { value: d.deviceId, selected: d.deviceId === cur }, d.label || "Устройство"))];
@@ -995,6 +992,53 @@ async function openSettings() {
   inSel.onchange = async () => { v.inputId = inSel.value; save(); await meterSrc()?.setInput(v.inputId).catch((e) => toast(e.message)); };
   outSel.onchange = async () => { v.outputId = outSel.value; save(); await voice?.setOutput(v.outputId); };
 
+    const micHelp = el("p", { class:"muted small", role:"status", "aria-live":"polite" });
+    const resetMic = el("button", {type:"button",class:"pill",id:"resetMic"},"Сбросить разрешение на микрофон");
+    if (voice || S.joining) {
+      resetMic.disabled=true;
+      micHelp.textContent="Чтобы сбросить доступ, сначала выйди из звонка.";
+    } else {
+      const probe = new Voice({rtc, me:S.me.id});
+      testVoice=probe;
+      Object.assign(probe.settings,v);
+      const current=()=>settingsOpen && testVoice===probe && !voice && !S.joining;
+      const tryMic=async(reset)=>{
+        if (!current() || resetMic.disabled) return;
+        resetMic.disabled=true;
+        inSel.disabled=true;
+        try {
+          probe.stopTest();
+          updateMeter(0);
+          if(reset){
+            micHelp.textContent="Сбрасываю разрешение для Zareg…";
+            try { await invoke("reset_microphone_permission"); }
+            catch(err) { micHelp.textContent=String(err); return; }
+          }
+          if(!current())return;
+          micHelp.textContent="Когда появится запрос, нажми «Разрешить».";
+          await probe.startTest();
+          if(!current()){ probe.stopTest(); return; }
+          micHelp.textContent="Микрофон работает. Скажи что-нибудь и посмотри на шкалу.";
+          const devicesNow=await devices();
+          if(current()){
+            inSel.replaceChildren(...opt(devicesNow.inputs,probe.settings.inputId));
+            outSel.replaceChildren(...opt(devicesNow.outputs,v.outputId));
+          }
+        } catch(e) {
+          probe.stopTest();
+          micHelp.textContent=e.name==="NotAllowedError" ?
+            (reset?"Доступ всё ещё закрыт. Нажми Win + R, введи ms-settings:privacy-microphone и разреши классическим приложениям доступ к микрофону. Затем повтори сброс.":"Доступ закрыт. Нажми кнопку ниже и выбери «Разрешить».") :
+            e.name==="NotFoundError"?"Не вижу микрофон. Подключи его и снова открой настройки.":
+            "Микрофон не открылся. Проверь выбранное устройство и закрой другие программы, которые его используют.";
+        } finally {
+          resetMic.disabled=false;
+          inSel.disabled=false;
+        }
+      };
+      resetMic.onclick=()=>tryMic(true);
+      inSel.onchange=()=>{probe.settings.inputId=v.inputId=inSel.value;save();tryMic(false);};
+      startProbe=()=>tryMic(false);
+    }
   const thr = el("div", { class: "thr", style: `left:${v.vadThreshold}%` });
   const vadRow = el("div", {}, el("label", {}, "Скажи пару слов и подвинь ползунок. Фоновый шум должен остаться слева от черты."),
     el("input", { type: "range", min: 0, max: 100, value: v.vadThreshold, style: "width:100%;accent-color:var(--accent)", oninput: (e) => {
@@ -1043,6 +1087,7 @@ async function openSettings() {
     el("h2", {}, "Голос"),
     el("label", {}, "Микрофон", inSel),
     el("div", { class: "meter" }, el("div", { class: "lvl", id: "meterLvl" }), thr),
+    micHelp, resetMic,
     el("label", {}, "Вывод звука", outSel),
     el("div", { class: "seg" }, modeBtns), pttRow, vadRow,
     check("noiseSuppression", "Шумоподавление"), check("echoCancellation", "Убирать эхо"), check("autoGainControl", "Выравнивать громкость микрофона"),
@@ -1071,6 +1116,7 @@ async function openSettings() {
     el("span", { class: "spacer" }), el("span", { class: "muted tiny", id: "verLabel" }),
     el("button", { class: "primary", onclick: closeModal }, "Готово")));
   openModal(el("div", { class: "card" }, kids));
+  startProbe?.();
   invoke("version").then((ver) => { const l = $("verLabel"); if (l) l.textContent = "версия " + ver; }).catch(() => {});
 }
 $("settingsBtn").onclick = openSettings;

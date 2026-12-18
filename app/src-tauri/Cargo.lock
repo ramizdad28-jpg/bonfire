@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "bonfire"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -306,6 +306,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "tokio",
+ "webview2-com",
+ "windows",
  "windows-sys 0.59.0",
 ]
 

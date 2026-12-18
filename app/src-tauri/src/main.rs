@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod vault;
+mod microphone;
 use serde::Serialize;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -233,7 +234,7 @@ fn main() {
             ptt_thread(app.handle().clone(), vk);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![protect_login, restore_login, set_ptt, server, version, open_url, check_update, install_update])
+        .invoke_handler(tauri::generate_handler![microphone::reset_microphone_permission, protect_login, restore_login, set_ptt, server, version, open_url, check_update, install_update])
         .run(tauri::generate_context!())
         .expect("не удалось запустить Zareg");
 }
