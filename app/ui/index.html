@@ -33,6 +33,19 @@
     </form>
   </section>
 
+  <!-- имя и ник при первом входе -->
+  <section id="setup" class="login hidden">
+    <form id="setupForm" class="card">
+      <h1>Как тебя называть?</h1>
+      <p class="muted">Имя видят все в общих каналах. По @нику тебя найдут друзья и отправят заявку. Список друзей, кто в сети и личные чаты видят только друзья.</p>
+      <label>Имя<input id="setupName" required maxlength="24" autocomplete="off" placeholder="Например: Рамиз"></label>
+      <label>Ник<div class="handle"><span>@</span><input id="setupHandle" required maxlength="20" autocomplete="off" spellcheck="false" placeholder="ramiz"></div></label>
+      <p class="muted tiny">Ник: 3–20 знаков, латиница, цифры, _ или точка. Поменять можно в настройках.</p>
+      <button class="primary" type="submit">Войти</button>
+      <p class="error" id="setupError"></p>
+    </form>
+  </section>
+
   <!-- главное окно -->
   <main id="main" class="main hidden">
     <nav class="rooms">
@@ -93,6 +106,10 @@
     </section>
 
     <aside class="people">
+      <form id="addFriend" class="add-friend"><span>@</span><input id="addFriendInput" maxlength="21" autocomplete="off" spellcheck="false" placeholder="ник друга"><button class="pill" type="submit">Найти</button></form>
+      <div id="foundBox"></div>
+      <div class="section hidden" id="reqTitle">ЗАЯВКИ</div>
+      <div id="reqList"></div>
       <div class="section" id="onlineTitle">В СЕТИ</div>
       <div id="onlineList"></div>
       <div class="section" id="offlineTitle">НЕ В СЕТИ</div>

@@ -132,6 +132,20 @@ textarea{resize:none}
 .lightbox img{max-width:92vw;max-height:92vh;border-radius:8px}
 ::-webkit-scrollbar{width:10px} ::-webkit-scrollbar-thumb{background:#2F2925;border-radius:5px;border:2px solid transparent;background-clip:padding-box}
 
+/* ники и друзья */
+.handle{display:flex;align-items:center;gap:4px;background:var(--bg1);border:1px solid var(--line2);border-radius:8px;padding-left:10px}
+.handle:focus-within{border-color:var(--accent)} .handle span{color:var(--muted);font-size:14px} .handle input{border:0;background:none;flex-grow:1;padding-left:0}
+.add-friend{display:flex;align-items:center;gap:4px;margin:14px 0 4px;background:var(--bg0);border:1px solid var(--line);border-radius:8px;padding:0 4px 0 10px}
+.add-friend:focus-within{border-color:var(--accent)} .add-friend span{color:var(--muted)}
+.add-friend input{border:0;background:none;padding:8px 0;min-width:0;flex-grow:1} .add-friend .pill{padding:5px 8px}
+.found{display:flex;align-items:center;gap:8px;padding:8px 6px;border-radius:8px;background:var(--bg3);margin:4px 0;animation:slideUp .25s ease}
+.found .info{flex-grow:1;min-width:0;line-height:1.25} .found .pill{padding:5px 8px}
+.req{display:flex;align-items:center;gap:8px;padding:6px}
+.req .info{flex-grow:1;min-width:0;line-height:1.25} .req .pill{padding:5px 8px}
+.req .pill.yes{background:#2A3A30;color:var(--ok)}
+.at{color:var(--muted);font-size:12px}
+.empty{padding:6px;line-height:1.4}
+
 /* ---------- анимации ---------- */
 .chan,.member,.person,.pill,.icon,.primary,.ghost,.win{transition:background-color .15s,color .15s,transform .12s,box-shadow .2s,outline-color .2s}
 .icon:active,.pill:active,.primary:active,.chan:active,.member:active{transform:scale(.94)}

@@ -178,7 +178,21 @@ $("loginForm").onsubmit = async (e) => {
   start();
 };
 
+$("setupForm").onsubmit = (e) => {
+  e.preventDefault();
+  $("setupError").textContent = "";
+  send({ t: "profile", name: $("setupName").value, handle: $("setupHandle").value });
+};
+
+function showSetup() {
+  $("main").classList.add("hidden");
+  $("setup").classList.remove("hidden");
+  $("setupName").value = S.me?.name || "";
+  $("setupName").focus();
+}
+
 function showLogin(err) {
+  $("setup").classList.add("hidden");
   $("login").classList.remove("hidden");
   $("main").classList.add("hidden");
   $("loginError").textContent = err || "";
@@ -243,11 +257,28 @@ function onMessage(m) {
       S.msgs.clear();
       send({ t: "history", channel: S.text });
       if (prefs.status) send({ t: "status", status: prefs.status });
+      if (!S.me.handle) { showSetup(); break; }
+      $("setup").classList.add("hidden"); $("main").classList.remove("hidden");
       renderAll();
       if (S.rejoin) { const r = S.rejoin; S.rejoin = null; joinRoom(r); }
       break;
     }
-    case "users": S.users = new Map(m.users.map((u) => [u.id, u])); renderAll(); break;
+    case "profile":
+      if (!m.ok) { $("setupError").textContent = m.error; toast(m.error); break; }
+      if (!S.me.handle) { S.me = m.me; $("setup").classList.add("hidden"); $("main").classList.remove("hidden"); sfx("join"); renderAll(); }
+      else { S.me = m.me; toast("Сохранено"); renderMe(); }
+      break;
+    case "found": showFound(m); break;
+    case "friend_request":
+      sfx("dm"); toast(`${user(m.from).name} (@${user(m.from).handle}) хочет добавить тебя в друзья`, 7000);
+      break;
+    case "users": {
+      const was = S.users;
+      S.users = new Map(m.users.map((u) => [u.id, u]));
+      for (const u of S.users.values()) if (u.rel === "friend" && was.get(u.id)?.rel === "out") { sfx("peerIn"); toast(`${u.name} теперь в друзьях`); }
+      if (S.me?.handle) renderAll();
+      break;
+    }
     case "channels": S.channels = m.channels; renderChannels(); break;
     case "presence": onPresence(m.presence); break;
     case "history": {
@@ -502,7 +533,7 @@ function renderChannels() {
   if (S.text && isDm(S.text) && !S.dms.has(S.text)) dms.unshift([S.text, Date.now()]);
   for (const [ch] of dms) {
     const u = user(dmOther(ch));
-    if (u.gone) continue;
+    if (u.gone || u.rel !== "friend") continue;
     const n = S.unread.get(ch);
     dl.append(el("button", { class: `chan ${S.text === ch ? "active" : ""}`, "data-dm": ch, onclick: () => openText(ch) },
       avatar(u), el("span", {}, u.name), n ? el("span", { class: "badge" }, String(n)) : null));
@@ -536,8 +567,17 @@ function renderPeople() {
   const on = $("onlineList"), off = $("offlineList");
   on.replaceChildren(); off.replaceChildren();
   let nOn = 0, nOff = 0;
+  const req = $("reqList"); req.replaceChildren();
   for (const u of S.users.values()) {
-    if (u.gone) continue;
+    if (u.gone || (u.rel !== "in" && u.rel !== "out")) continue;
+    req.append(el("div", { class: "req" }, avatar(u),
+      el("div", { class: "info" }, el("div", { class: "nm" }, u.name), el("div", { class: "at" }, u.rel === "in" ? "хочет дружить" : "заявка отправлена")),
+      u.rel === "in" ? el("button", { class: "pill yes", title: "Принять", onclick: () => send({ t: "friend", id: u.id, action: "accept" }) }, "✓") : null,
+      el("button", { class: "pill", title: u.rel === "in" ? "Отклонить" : "Отменить", onclick: () => send({ t: "friend", id: u.id, action: "remove" }) }, "✕")));
+  }
+  $("reqTitle").classList.toggle("hidden", !req.childNodes.length);
+  for (const u of S.users.values()) {
+    if (u.gone || (u.rel !== "friend" && u.rel !== "me")) continue;
     const p = S.presence[u.id];
     if (p) {
       nOn++;
@@ -556,6 +596,7 @@ function renderPeople() {
   $("onlineTitle").textContent = `В СЕТИ — ${nOn}`;
   $("offlineTitle").textContent = `НЕ В СЕТИ — ${nOff}`;
   $("offlineTitle").classList.toggle("hidden", !nOff);
+  if (nOn + nOff <= 1) off.append(el("p", { class: "muted small empty" }, "Пока нет друзей. Узнай у друга его @ник и найди его в поле выше."));
 }
 
 function linkify(text) {
@@ -695,6 +736,30 @@ function showSearch(m) {
   openModal(body);
 }
 
+// ---------- поиск друзей ----------
+
+$("addFriend").onsubmit = (e) => {
+  e.preventDefault();
+  const h = $("addFriendInput").value.trim().replace(/^@/, "");
+  if (h) send({ t: "find", handle: h });
+};
+
+function showFound(m) {
+  const box = $("foundBox");
+  const close = el("button", { class: "pill", title: "Закрыть", onclick: () => box.replaceChildren() }, "✕");
+  if (!m.user) {
+    box.replaceChildren(el("div", { class: "found" }, el("div", { class: "info muted small" }, m.self ? "Это твой ник 🙂" : `Никого с ником @${m.handle} нет`), close));
+    return;
+  }
+  const u = S.users.get(m.user.id) || m.user;
+  const act = { friend: null, in: ["Принять", "accept"], out: null }[u.rel] ?? (u.rel ? null : ["Добавить", "add"]);
+  const note = u.rel === "friend" ? "уже в друзьях" : u.rel === "out" ? "заявка отправлена" : "@" + u.handle;
+  box.replaceChildren(el("div", { class: "found" }, avatar(u),
+    el("div", { class: "info" }, el("div", { class: "nm" }, u.name), el("div", { class: "at" }, note)),
+    act ? el("button", { class: "pill on", onclick: () => { send({ t: "friend", id: u.id, action: act[1] }); box.replaceChildren(); $("addFriendInput").value = ""; sfx("peerIn"); } }, act[0]) : null,
+    close));
+}
+
 // ---------- всплывающие окна ----------
 
 function closePop() { $("friendPop").classList.add("hidden"); }
@@ -707,7 +772,8 @@ function friendPop(uid, e) {
   const label = el("label", {}, `Громкость для меня · ${vol}%`);
   const kids = [
     el("div", { class: "top" }, avatar(u, "big"),
-      el("div", {}, el("div", { style: "font-weight:700" }, u.name), el("div", { class: "muted small" }, p ? (p.status || (p.room ? "в голосе" : "в сети")) : "не в сети")),
+      el("div", {}, el("div", { style: "font-weight:700" }, u.name), el("div", { class: "at" }, u.handle ? "@" + u.handle : ""),
+        u.rel === "friend" || u.rel === "me" ? el("div", { class: "muted small" }, p ? (p.status || (p.room ? "в голосе" : "в сети")) : "не в сети") : null),
       el("button", { class: "x", onclick: closePop, "aria-label": "Закрыть" }, "✕")),
   ];
   if (uid !== S.me.id) {
@@ -722,7 +788,15 @@ function friendPop(uid, e) {
     kids.push(label, range);
   }
   const row = el("div", { class: "row" });
-  if (uid !== S.me.id) row.append(el("button", { class: "pill", onclick: () => { closePop(); openText(dmWith(uid)); } }, "Написать лично"));
+  if (u.rel === "friend") row.append(el("button", { class: "pill", onclick: () => { closePop(); openText(dmWith(uid)); } }, "Написать лично"));
+  const fr = { friend: ["Удалить из друзей", "remove"], in: ["Принять в друзья", "accept"], out: ["Отменить заявку", "remove"] }[u.rel] || (u.rel ? null : ["Добавить в друзья", "add"]);
+  if (fr && uid !== S.me.id) {
+    const b = el("button", { class: "pill", onclick: () => {
+      if (fr[1] === "remove" && u.rel === "friend" && !confirm(`Удалить ${u.name} из друзей?`)) return;
+      send({ t: "friend", id: uid, action: fr[1] }); closePop();
+    } }, fr[0]);
+    kids.push(el("div", { class: "row" }, b));
+  }
   if (p?.screen && S.room && p.room === S.room && uid !== S.me.id) row.append(el("button", { class: "pill", onclick: () => { closePop(); watch(uid); } }, "Смотреть экран"));
   if (row.childNodes.length) kids.push(row);
   pop.replaceChildren(...kids);
@@ -837,6 +911,8 @@ async function openSettings() {
   const pref = (key, text) => el("label", { class: "check" }, el("input", { type: "checkbox", checked: !!prefs[key], onchange: (e) => {
     prefs[key] = e.target.checked; savePrefs(); if (e.target.checked) sfx(key === "msgSound" ? "msg" : key === "pttClick" ? "ptt" : "join");
   } }), text);
+  const pName = el("input", { value: S.me.name, maxlength: 24 });
+  const pHandle = el("input", { value: S.me.handle || "", maxlength: 20, spellcheck: "false" });
   const status = el("input", { value: prefs.status, maxlength: 60, placeholder: "Например: Fallen of the Wild" });
   status.onchange = () => { prefs.status = status.value.trim(); savePrefs(); send({ t: "status", status: prefs.status }); };
   const quality = el("select", { onchange: (e) => { prefs.quality = e.target.value; savePrefs(); } },
@@ -858,7 +934,10 @@ async function openSettings() {
     pref("msgSound", "Звук новых сообщений (в другом канале, в личке или когда окно свёрнуто)"),
     pref("pttClick", "Тихий щелчок при нажатии «Нажми и говори»"),
     el("h2", {}, "Демонстрация экрана"), el("label", {}, "Качество", quality),
-    el("h2", {}, "Профиль"), el("label", {}, "Во что играю (видят друзья)", status),
+    el("h2", {}, "Профиль"),
+    el("div", { class: "row" }, el("label", { style: "flex:1" }, "Имя", pName), el("label", { style: "flex:1" }, "Ник", el("div", { class: "handle" }, el("span", {}, "@"), pHandle))),
+    el("div", { class: "row" }, el("span", { class: "spacer" }), el("button", { class: "pill", onclick: () => send({ t: "profile", name: pName.value, handle: pHandle.value }) }, "Сохранить имя и ник")),
+    el("label", {}, "Во что играю (видят друзья)", status),
   ];
   if (S.me.owner) {
     kids.push(el("h2", {}, "Сервер"), el("div", { class: "row" },
