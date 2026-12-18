@@ -237,3 +237,10 @@ button:focus-visible{outline:2px solid #99cfff;outline-offset:-2px}button:disabl
 #call:not(.danger):hover,.composer .icon.accent:hover,.primary:hover{background:#a2ffdc}
 .groupPic{background:#483653;color:#e3bcff}.chan.active{background:#c499ff21}
 .msg.own{background:#383043}.msg.own .when{color:#c8b7d5}.msg .text a{color:#8fe8ce}
+
+#ringBox{position:fixed;right:22px;bottom:98px;z-index:60;display:flex;align-items:center;gap:12px;padding:15px 18px;background:#28262f;border:1px solid #64546f;border-radius:22px;box-shadow:0 12px 50px #0007}
+#ringBox img{width:44px;height:44px}.ringText{min-width:120px;max-width:245px}.ringText>*{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ringText small{margin-top:4px;color:#c5bdce}
+#ringBox button{border-radius:24px;padding:10px 15px;font-size:13px}
+#live{max-height:132px;overflow:auto;flex-shrink:0}.livePeer,.watchScreen{display:flex;align-items:center;gap:6px;border-radius:22px}.livePeer{background:#ffffff0c;padding-right:3px}
+#live .livePeer .member{background:transparent;max-width:205px}.watchScreen{border:0;padding:8px 13px;color:#17251f;background:#80efc5;font-size:13px;font-weight:600}.watchScreen:hover{background:#afffe2}
+#stageTitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.stage-bar button{flex-shrink:0}

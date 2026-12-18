@@ -230,15 +230,16 @@ export class Voice {
   pull(userId, sessionId, track) {
     const key = `${sessionId}:${track.name}`;
     if (this.pulled.has(key)) return Promise.resolve();
-    this.pulled.set(key, { userId, role: track.role, kind: track.kind, mid: null, pending: true });
+    const rec={userId,role:track.role,kind:track.kind,mid:null,pending:true};
+    this.pulled.set(key,rec);
     return this.queue(async () => {
-      if (!this.pc || !this.pulled.has(key)) return;
+      if (!this.pc || this.pulled.get(key)!==rec) return;
       const res = await this.rtc("pull", { tracks: [{ location: "remote", sessionId, trackName: track.name }] });
       const t = res.tracks?.[0];
-      if (!t || t.errorCode) { this.pulled.delete(key); throw new Error(t?.errorDescription || "дорожка недоступна"); }
-      const rec = this.pulled.get(key);
-      rec.mid = t.mid;
-      this.byMid.set(t.mid, key);
+      if (!t || t.errorCode || t.mid==null) throw new Error(t?.errorDescription || "дорожка недоступна");
+      if(!this.pc)return;
+      rec.mid=String(t.mid);
+      if(this.pulled.get(key)===rec)this.byMid.set(rec.mid,key);
       if (res.requiresImmediateRenegotiation) {
         await this.pc.setRemoteDescription(res.sessionDescription);
         const answer = await this.pc.createAnswer();
@@ -246,7 +247,14 @@ export class Voice {
         await this.rtc("renegotiate", { sessionDescription: { type: "answer", sdp: this.pc.localDescription.sdp } });
       }
       rec.pending = false;
-      if (rec.track) this.attach(key);
+      if (rec.track && this.pulled.get(key)===rec) this.attach(key);
+    }).catch(err=>{
+      if(this.pulled.get(key)!==rec)return;
+      this.dropNodes(key);
+      this.pulled.delete(key);
+      if(rec.mid!=null)this.byMid.delete(rec.mid);
+      this.onRemote({type:"error",key,userId,role:track.role,kind:track.kind});
+      throw err;
     });
   }
 
@@ -356,9 +364,9 @@ export class Voice {
       const res = await this.rtc("push", { sessionDescription: { type: "offer", sdp: this.pc.localDescription.sdp }, tracks });
       await this.pc.setRemoteDescription(res.sessionDescription);
       this.screen = { stream, video: tv, audio: ta };
-      v.onended = () => this.stopScreen().then(() => this.onScreenEnded?.());
+      v.onended = () => this.stopScreen().catch(()=>{}).finally(() => this.onScreenEnded?.());
       return stream;
-    });
+    }).catch(err=>{stream.getTracks().forEach(t=>t.stop());throw err;});
   }
 
   stopScreen() {

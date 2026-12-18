@@ -88,7 +88,7 @@
       <div id="live" class="hidden"></div><div class="stage hidden" id="stage">
         <div class="stage-bar"><span id="stageTitle"></span><span class="spacer"></span>
           <button class="pill" id="stageFull">На весь экран</button><button class="pill" id="stageClose">Закрыть</button></div>
-        <video id="stageVideo" autoplay playsinline></video>
+        <video id="stageVideo" muted autoplay playsinline></video>
       </div>
       <div class="messages" id="messages"></div>
       <div class="typing muted tiny" id="typing"></div>
@@ -115,6 +115,10 @@
   <!-- всплывающие окна -->
   <div class="popover hidden" id="friendPop"></div>
   <div class="modal hidden" id="modal"><div class="card" id="modalBody"></div></div>
+  <section id="ringBox" class="hidden" aria-live="polite">
+    <img src="zareg.png" alt=""><div class="ringText"><strong id="ringWho"></strong><small id="ringWhere"></small></div>
+    <button id="ringAnswer" class="primary">Ответить</button><button id="ringDismiss" class="pill danger">Отклонить</button>
+  </section>
   <div class="toast hidden" id="toast"></div>
   <div id="audioSink" hidden></div>
 </div>

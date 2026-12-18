@@ -35,7 +35,7 @@ const store = {
 let auth = null;
 const prefs = Object.assign({
   voice: {}, pttCode: "KeyV", pttVk: 0x56, pttLabel: "V", volumes: {}, channel: null, quality: "detail", status: "",
-  sounds: true, soundVol: 0.8, pttClick: false, msgSound: true,
+  ringtone: true, sounds: true, soundVol: 0.8, pttClick: false, msgSound: true,
 }, store.get("prefs", {}));
 const savePrefs = () => store.set("prefs", prefs);
 
@@ -143,6 +143,93 @@ async function sfx(kind) {
   } catch {}
 }
 
+// Schedule a finite phrase in Web Audio so a minimized window needs no timer to repeat it.
+let ringing=null, sample=null;
+function playChime(incoming, seconds) {
+  const ctx=new AudioContext(), gain=ctx.createGain();
+  let stopped=false;
+  const stop=()=>{if(stopped)return;stopped=true;gain.disconnect();ctx.close().catch(()=>{});};
+  gain.gain.value=0.16*Math.max(0,Math.min(1,prefs.soundVol??0.8));
+  gain.connect(ctx.destination);
+  const out=prefs.voice?.outputId;
+  (async()=>{
+    if(out && out!=="default" && ctx.setSinkId)try{await ctx.setSinkId(out);}catch{}
+    if(stopped)return;
+    if(ctx.state==="suspended")await ctx.resume();
+    if(stopped)return;
+    const phrase=incoming ? [[587,0],[740,.16],[880,.32],[1175,.55],[880,.82]] : [[440,0],[554,.25]];
+    const start=ctx.currentTime+.03;
+    for(let i=0;i<seconds;i+=2.6){
+      for(const [hz,delay] of phrase){
+        const osc=ctx.createOscillator(), env=ctx.createGain(), t=start+i+delay;
+        osc.frequency.value=hz;
+        env.gain.setValueAtTime(.0001,t);
+        env.gain.exponentialRampToValueAtTime(.88,t+.025);
+        env.gain.exponentialRampToValueAtTime(.0001,t+.48);
+        osc.connect(env);env.connect(gain);osc.start(t);osc.stop(t+.5);
+      }
+    }
+  })().catch(()=>{if(!stopped)toast("Не слышно звонка? Проверь вывод звука в настройках.");stop();});
+  const timer=setTimeout(stop,seconds*1000+100);
+  return ()=>{clearTimeout(timer);stop();};
+}
+function previewChime(){
+  if(prefs.deaf)return toast("Сначала включи звук внизу окна.");
+  if(ringing)return;
+  sample?.();sample=playChime(true,1.6);
+}
+function endRing(){
+  if(!ringing)return;
+  clearTimeout(ringing.timer);
+  ringing.stop?.();
+  ringing=null;
+  $("ringBox").classList.add("hidden");
+}
+function ring(room,caller){
+  if(ringing||!permitted(room))return;
+  const incoming=caller!==S.me.id;
+  const item=ringing={room,caller,incoming};
+  $("ringWho").textContent=incoming?user(caller).name+" звонит": "Звоним…";
+  $("ringWhere").textContent=incoming && isDm(room)?"Личный звонок":titleOf(room);
+  $("ringAnswer").classList.toggle("hidden",!incoming);
+  $("ringDismiss").textContent=incoming?"Отклонить":"Отменить";
+  $("ringBox").classList.remove("hidden");
+  sample?.();
+  if(prefs.ringtone && !prefs.deaf)try{item.stop=playChime(incoming,30);}catch{}
+  item.timer=setTimeout(()=>{
+    if(ringing!==item)return;
+    endRing();
+    if(!incoming && S.room===room && !roomMembers(room).some(p=>p.id!==S.me.id)){
+      toast("Пока никто не ответил. Ты остаёшься в звонке.");
+    }
+  },30000);
+}
+function updateRing(before,p){
+  if(!S.privateChats||!S.me?.handle)return endRing();
+  if(ringing){
+    const {room,caller,incoming}=ringing;
+    if(!permitted(room) || (incoming ? S.room || S.joining || p[caller]?.room!==room || p[S.me.id]?.room :
+        S.room!==room || roomMembers(room).some(peer=>peer.id!==S.me.id)))endRing();
+  }
+  if(ringing||S.room||S.joining||p[S.me.id]?.room)return;
+  const seen=new Set(Object.values(before).map(peer=>peer.room));
+  for(const [id,st] of Object.entries(p)){
+    if(id!==S.me.id && st.room && !seen.has(st.room) && permitted(st.room)){ring(st.room,id);break;}
+  }
+}
+$("ringAnswer").onclick=()=>{
+  if(!ringing?.incoming)return;
+  const {room,caller}=ringing;
+  endRing();
+  if(!permitted(room)||S.presence[caller]?.room!==room)return;
+  closeModal();closePop();openText(room);joinRoom(room);
+};
+$("ringDismiss").onclick=()=>{
+  const cancel=ringing&&!ringing.incoming&&S.room===ringing.room;
+  endRing();
+  if(cancel)leaveRoom(false);
+};
+
 // ---------- окно ----------
 
 if (T) {
@@ -233,6 +320,7 @@ function connect() {
   ws.onopen = () => { ws.send(JSON.stringify({ t: "hello", key: auth.key, privateMedia: true, groups: true })); };
   ws.onmessage = (e) => onMessage(JSON.parse(e.data));
   ws.onclose = (e) => {
+    endRing();stopWatching();
     for (const [, w] of rpcWait) w.reject(new Error("связь пропала"));
     rpcWait.clear();
     if (e.code === 4003) {
@@ -280,7 +368,7 @@ function onMessage(m) {
       if (!S.me.handle) { showSetup(); break; }
       $("setup").classList.add("hidden"); $("main").classList.remove("hidden");
       renderAll();
-      if (S.rejoin) { const r = S.rejoin; S.rejoin = null; if(permitted(r))joinRoom(r); }
+      if (S.rejoin) { const r = S.rejoin; S.rejoin = null; if(permitted(r))joinRoom(r,true); }
       break;
     }
     case "profile":
@@ -304,6 +392,7 @@ function onMessage(m) {
       if(m.open) openText(m.open);
       renderAll(); break;
     case "call_ended":
+      if(ringing?.room===m.room)endRing();
       if(S.room===m.room || S.joinTarget===m.room) {leaveRoom(true);toast("Звонок закончился");}
       break;
     case "presence": onPresence(m.presence); break;
@@ -367,12 +456,8 @@ function onPresence(p) {
     }
     for (const id of Object.keys(before)) if (!p[id] && before[id].room === S.room && id !== S.me.id) sfx("peerOut");
   }
-  if (S.privateChats) for(const [id,st] of Object.entries(p)){
-    if(id!==S.me?.id && st.room && permitted(st.room) && !Object.values(before).some(old=>old.room===st.room) && !S.room && !S.joining) {
-      sfx("dm");toast("Звонок · "+titleOf(st.room)+" — заходи в чат, если хочешь поболтать",6000);
-    }
-  }
-  if (S.watching && !p[S.watching]?.screen) stopWatching();
+  updateRing(before,p);
+  if(S.watching && (!p[S.watching]?.screen || p[S.watching].room!==S.room))stopWatching();
   syncPulls();
   renderChannels();
   renderPeople();
@@ -397,9 +482,11 @@ function announce() {
     muted: !!voice?.muted, deaf: !!voice?.deaf, screen: !!voice?.screen });
 }
 
-async function joinRoom(roomId) {
+async function joinRoom(roomId,rejoining=false) {
   if (!S.privateChats || !permitted(roomId) || S.joining || S.room === roomId) return;
   if (!S.realtime) return toast("Звонки пока не настроены. Можно написать в чат.", 7000);
+  endRing();
+  const outgoing=!rejoining && !roomMembers(roomId).length;
   if (S.room) leaveRoom(true);
   S.joining = true; S.joinTarget=roomId;
   renderChannels();
@@ -423,6 +510,7 @@ async function joinRoom(roomId) {
     if(pendingVoice!==voice || !permitted(roomId)){pendingVoice.leave();return;}
     S.room = roomId;
     announce();
+    if(outgoing && !roomMembers(roomId).length)ring(roomId,S.me.id);
     sfx("join");
     S.fresh.set(S.me.id, Date.now());
     syncPulls();
@@ -438,6 +526,7 @@ async function joinRoom(roomId) {
 }
 
 function leaveRoom(silent) {
+  endRing();
   if (!voice) return;
   stopWatching();
   voice.leave();
@@ -462,27 +551,56 @@ setInterval(async () => {
   if (ms != null) $("voiceState").textContent = `Ты в звонке · ${ms} мс`;
 }, 3000);
 
+let watchTimer;
 function onRemote(ev) {
-  if (ev.role === "screen" && ev.userId === S.watching) {
-    $("stageVideo").srcObject = ev.type === "added" ? ev.stream : null;
+  if(ev.role!=="screen" || ev.userId!==S.watching)return;
+  if(ev.type==="error"){
+    stopWatching();toast("Экран не загрузился. Нажми «Смотреть экран» ещё раз.",6500);return;
+  }
+  const video=$("stageVideo");
+  video.srcObject=ev.type==="added"?ev.stream:null;
+  if(video.srcObject){
+    clearTimeout(watchTimer);
+    $("stageTitle").textContent=user(ev.userId).name+" показывает экран";
+    video.play().catch(()=>{if(video.srcObject===ev.stream)video.controls=true;});
   }
 }
 
-function watch(uid) {
-  S.watching = uid;
+async function watch(uid) {
+  const room=S.presence[uid]?.room;
+  if(!room || !permitted(room) || !S.presence[uid].screen || uid===S.me.id)return;
+  if(S.watching===uid){stopWatching();return;}
+  if(S.room!==room){
+    if(S.joining)return;
+    const prompt=S.room?"Выйти из текущего звонка и зайти в этот, чтобы посмотреть экран?":"Чтобы смотреть экран, нужно зайти в звонок. Подключиться?";
+    if(!confirm(prompt))return;
+    if(!S.presence[uid]?.screen || S.presence[uid].room!==room)return;
+    await joinRoom(room);
+  }
+  if(!voice || S.room!==room || S.presence[uid]?.room!==room || !S.presence[uid].screen)return;
+  clearTimeout(watchTimer);
+  S.watching=uid;
   sfx("watch");
   $("stage").classList.remove("hidden");
-  $("stageTitle").textContent = `${user(uid).name} показывает экран`;
-  $("stageVideo").srcObject = null;
-  syncPulls();
+  $("stageTitle").textContent="Подключаем экран · "+user(uid).name;
+  $("stageVideo").srcObject=null;
+  $("stageVideo").controls=false;
+  watchTimer=setTimeout(()=>{
+    if(S.watching===uid&&!$("stageVideo").srcObject){
+      stopWatching();toast("Экран пока не загрузился. Попробуй подключиться ещё раз.",6000);
+    }
+  },15000);
+  syncPulls();renderChannels();
 }
 
-function stopWatching() {
-  if (!S.watching) return;
-  S.watching = null;
+function stopWatching(){
+  clearTimeout(watchTimer);
+  if(!S.watching)return;
+  S.watching=null;
   $("stage").classList.add("hidden");
-  $("stageVideo").srcObject = null;
-  syncPulls();
+  if(document.fullscreenElement===$("stageVideo"))document.exitFullscreen().catch(()=>{});
+  $("stageVideo").srcObject=null;
+  syncPulls();renderChannels();
 }
 $("stageClose").onclick = stopWatching;
 $("stageFull").onclick = () => $("stageVideo").requestFullscreen?.();
@@ -490,12 +608,14 @@ $("stageFull").onclick = () => $("stageVideo").requestFullscreen?.();
 $("leaveBtn").onclick = () => leaveRoom();
 $("shareBtn").onclick = async () => {
   if (!voice) return;
+  $("shareBtn").disabled=true;
   try {
     if (voice.screen) { await voice.stopScreen(); sfx("shareOff"); }
     else { await voice.startScreen(prefs.quality); sfx("shareOn"); }
   } catch (e) {
     if (e.name !== "NotAllowedError") toast("Экран: " + e.message, 6000);
   }
+  $("shareBtn").disabled=false;
   announce();
   renderVoiceBar();
 };
@@ -508,6 +628,7 @@ $("micBtn").onclick = () => {
 };
 $("deafBtn").onclick = () => {
   prefs.deaf = !prefs.deaf; savePrefs();
+  if(prefs.deaf){ringing?.stop?.();sample?.();}
   voice?.setDeaf(prefs.deaf);
   sfx(prefs.deaf ? "deaf" : "undeaf"); bump("deafBtn");
   announce(); renderMe(); renderChannels();
@@ -543,6 +664,7 @@ const group = id => S.channels.find(c=>c.id===id);
 const permitted = id => isDm(id) ? friends().some(u=>dmWith(u.id)===id) : !!group(id);
 const titleOf = id => isDm(id) ? user(dmOther(id)).name : group(id)?.name;
 function reconcile() {
+  if(ringing&&!permitted(ringing.room))endRing();
   for (const map of [S.dms,S.msgs,S.unread,S.more]) for (const id of map.keys()) if (!permitted(id)) map.delete(id);
   if (S.room && !permitted(S.room)) leaveRoom(true);
   if (S.text && !permitted(S.text)) { S.text=null; S.typing.clear(); $("msgInput").value=""; closeModal(); }
@@ -621,8 +743,16 @@ function renderChannels(){
   call.classList.toggle("danger",!!S.room && S.room===S.text);
   const bar=$("live");
   bar.classList.toggle("hidden",!members.length || !S.privateChats);
-  bar.replaceChildren(...members.map(p=>el("button",{class:"pill member",onclick:e=>friendPop(p.id,e)},avatar(user(p.id)),
-    user(p.id).name,p.screen?" · экран":p.muted?" · микрофон выкл.":"")));
+  bar.replaceChildren(...members.map(p=>{
+    const mine=p.id===S.me.id, watching=S.watching===p.id;
+    return el("div",{class:"livePeer"},
+      el("button",{class:"pill member",onclick:e=>friendPop(p.id,e)},avatar(user(p.id)),
+        el("span",{class:"clip"},user(p.id).name),p.muted?" · микрофон выкл.":""),
+      p.screen&&!mine?el("button",{class:"watchScreen",disabled:S.joining,
+        title:user(p.id).name+" показывает экран",onclick:()=>watch(p.id)},
+        svg('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4M8 21h8"/>'),
+        watching?"Закрыть экран":"Смотреть экран"):null);
+  }));
   renderVoiceBar();
 }
 
@@ -920,7 +1050,7 @@ function friendPop(uid, e) {
     } }, fr[0]);
     kids.push(el("div", { class: "row" }, b));
   }
-  if (p?.screen && S.room && p.room === S.room && uid !== S.me.id) row.append(el("button", { class: "pill", onclick: () => { closePop(); watch(uid); } }, "Смотреть экран"));
+  if (p?.screen && S.room && p.room === S.room && uid !== S.me.id) row.append(el("button", { class: "pill", onclick: () => { closePop(); watch(uid); } }, S.watching===uid?"Закрыть экран":"Смотреть экран"));
   if (row.childNodes.length) kids.push(row);
   pop.replaceChildren(...kids);
   pop.classList.remove("hidden");
@@ -935,6 +1065,7 @@ function openModal(card) {
   $("modal").classList.remove("hidden");
 }
 function closeModal() {
+  sample?.();
   $("modal").classList.add("hidden");
   if (settingsOpen) { settingsOpen = false; testVoice?.stopTest(); clearInterval(testTimer); testVoice = null; }
 }
@@ -1073,7 +1204,7 @@ async function openSettings() {
   } }), text);
 
   const pref = (key, text) => el("label", { class: "check" }, el("input", { type: "checkbox", checked: !!prefs[key], onchange: (e) => {
-    prefs[key] = e.target.checked; savePrefs(); if (e.target.checked) sfx(key === "msgSound" ? "msg" : key === "pttClick" ? "ptt" : "join");
+    prefs[key] = e.target.checked; savePrefs(); if(key==="ringtone"){if(prefs.ringtone)previewChime();else{ringing?.stop?.();sample?.();}return;} if (e.target.checked) sfx(key === "msgSound" ? "msg" : key === "pttClick" ? "ptt" : "join");
   } }), text);
   const pName = el("input", { value: S.me.name, maxlength: 24 });
   const pHandle = el("input", { value: S.me.handle || "", maxlength: 20, spellcheck: "false" });
@@ -1092,7 +1223,8 @@ async function openSettings() {
     el("div", { class: "seg" }, modeBtns), pttRow, vadRow,
     check("noiseSuppression", "Шумоподавление"), check("echoCancellation", "Убирать эхо"), check("autoGainControl", "Выравнивать громкость микрофона"),
     el("h2", {}, "Звуки"),
-    pref("sounds", "Звуки звонка, микрофона и показа экрана"),
+    el("div",{class:"row"},pref("ringtone","Рингтон звонков"),el("button",{class:"pill",onclick:previewChime},"Послушать")),
+    pref("sounds", "Звуки входа, микрофона и показа экрана"),
     el("label", {}, "Громкость звуков", el("input", { type: "range", min: 10, max: 150, value: Math.round(prefs.soundVol * 100),
       style: "width:100%;accent-color:var(--accent);padding:0", oninput: (e) => { prefs.soundVol = e.target.value / 100; savePrefs(); },
       onchange: () => sfx("peerIn") })),
