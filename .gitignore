@@ -7,3 +7,8 @@ node_modules/
 .dev.vars
 *.pem
 app/src-tauri/gen/
+
+*.dpapi
+*.pfx
+*.p12
+*.sig

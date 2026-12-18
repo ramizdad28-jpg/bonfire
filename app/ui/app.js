@@ -32,7 +32,7 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem("bonfire." + k)) ?? d; } catch { return d; } },
   set(k, v) { localStorage.setItem("bonfire." + k, JSON.stringify(v)); },
 };
-let auth = store.get("auth", null); // { server, key }
+let auth = null;
 const prefs = Object.assign({
   voice: {}, pttCode: "KeyV", pttVk: 0x56, pttLabel: "V", volumes: {}, channel: null, quality: "detail", status: "",
   sounds: true, soundVol: 0.8, pttClick: false, msgSound: true,
@@ -157,12 +157,29 @@ if (T) {
 // ---------- вход ----------
 
 // Адрес сервера вшит в приложение при сборке (src-tauri/server.txt).
-// В браузере для разработки можно вставить «адрес ключ» одной строкой.
-async function serverUrl(text) {
-  const typed = (text.match(/https?:\/\/[^\s]+/) || [])[0];
-  if (typed) return typed.replace(/\/+$/, "");
-  const s = await invoke("server").catch(() => "");
-  return /^https:\/\//.test(s) ? s.replace(/\/+$/, "") : null;
+async function serverUrl() {
+  const s = await invoke("server");
+  const url = new URL(s);
+  if (url.protocol !== "https:" || url.origin !== s.replace(/\/+$/, "")) throw new Error("Проверь адрес сервера");
+  return url.origin;
+}
+async function remember(key) {
+  const cipher = await invoke("protect_login", { key });
+  if (await invoke("restore_login", { cipher }) !== key) throw new Error("Не удалось сохранить ключ");
+  store.set("auth", { cipher });
+}
+async function resume() {
+  const saved = store.get("auth", null);
+  if (!saved) return showLogin();
+  try {
+    const server = await serverUrl();
+    if (saved.server && saved.server.replace(/\/+$/, "") !== server) return showLogin("Сервер изменился. Введи ключ заново.");
+    const key = saved.cipher ? await invoke("restore_login", { cipher: saved.cipher }) : saved.key;
+    if (!/^bf-[0-9a-f]{48}$/.test(key)) return showLogin();
+    if (!saved.cipher) await remember(key);
+    auth = { server, key };
+    start();
+  } catch { showLogin("Не удалось прочитать сохранённый ключ Windows. Введи ключ заново."); }
 }
 
 $("loginForm").onsubmit = async (e) => {
@@ -171,11 +188,13 @@ $("loginForm").onsubmit = async (e) => {
   const key = (text.match(/bf-[0-9a-f]{48}/) || [])[0];
   $("loginError").textContent = "";
   if (!key) { $("loginError").textContent = "Это не похоже на ключ Bonfire: он начинается с bf- и дальше 48 знаков"; return; }
-  const server = await serverUrl(text);
-  if (!server) { $("loginError").textContent = "В этой сборке не указан адрес сервера"; return; }
-  auth = { server, key };
-  store.set("auth", auth);
-  start();
+  try {
+    const server = await serverUrl();
+    await remember(key);
+    auth = { server, key };
+    $("loginKey").value = "";
+    start();
+  } catch { $("loginError").textContent = "Не удалось сохранить ключ Windows."; }
 };
 
 $("setupForm").onsubmit = (e) => {
@@ -211,7 +230,7 @@ function connect() {
   clearTimeout(wsTimer);
   const url = auth.server.replace(/^http/, "ws") + "/api/ws";
   ws = new WebSocket(url);
-  ws.onopen = () => { ws.send(JSON.stringify({ t: "hello", key: auth.key })); };
+  ws.onopen = () => { ws.send(JSON.stringify({ t: "hello", key: auth.key, privateMedia: true })); };
   ws.onmessage = (e) => onMessage(JSON.parse(e.data));
   ws.onclose = (e) => {
     for (const [, w] of rpcWait) w.reject(new Error("связь пропала"));
@@ -637,7 +656,7 @@ function renderMessages(scroll) {
       el("div", { class: "body" },
         cont ? null : el("div", { class: "head" }, el("span", { class: "who", style: `color:${u.color}` }, u.name), el("span", { class: "when" }, fmtTime(m.ts))),
         m.text ? el("div", { class: "text" }, linkify(m.text)) : null,
-        m.image ? el("img", { src: auth.server + m.image, loading: "lazy", alt: "картинка", onclick: () => lightbox(auth.server + m.image),
+        m.image ? privateImage(m.image, {
           onload: () => { if (atBottom || scroll === "bottom") box.scrollTop = box.scrollHeight; } }) : null),
       canDel ? el("button", { class: "del", onclick: () => send({ t: "delete_msg", id: m.id }) }, "удалить") : null));
     prev = m;
@@ -653,6 +672,33 @@ function renderTyping() {
   $("typing").textContent = names.length ? `${names.join(", ")} печата${names.length > 1 ? "ют" : "ет"}…` : "";
 }
 setInterval(renderTyping, 1500);
+
+function privateImage(path, attrs) {
+  const img = el("img", { ...attrs, alt: "Загрузка изображения" });
+  if (!/^\/media\/[A-Za-z0-9]{24}\.(png|jpg|webp|gif)$/.test(path)) return img;
+  const account = auth;
+  const observer = new IntersectionObserver(entries => {
+    if (!img.isConnected) { observer.disconnect(); return; }
+    if (!entries.some(e => e.isIntersecting)) return;
+    observer.disconnect();
+    fetch(account.server + path, { redirect: "error", cache: "no-store",
+      headers: { authorization: "Bearer " + account.key } }).then(async r => {
+        if (!r.ok) throw new Error();
+        const blob = await r.blob();
+        if (!img.isConnected || auth !== account) return;
+        const src = URL.createObjectURL(blob);
+        img.src = src;
+        img.alt = "картинка";
+        img.onclick = () => lightbox(src);
+        const cleanup = new MutationObserver(() => {
+          if (!img.isConnected) { cleanup.disconnect(); URL.revokeObjectURL(src); }
+        });
+        cleanup.observe(document.body, { childList: true, subtree: true });
+      }).catch(() => { img.alt = "Изображение недоступно"; });
+  });
+  observer.observe(img);
+  return img;
+}
 
 function lightbox(src) {
   const lb = el("div", { class: "lightbox", onclick: () => lb.remove() }, el("img", { src }));
@@ -685,16 +731,18 @@ $("composer").onsubmit = (e) => {
 };
 
 async function uploadImage(file) {
+  const channel = S.text;
   if (!file || !file.type.startsWith("image/")) return;
   if (file.size > 8 * 1024 * 1024) return toast("Картинка больше 8 МБ");
   toast("Загружаю картинку…", 20000);
   try {
     const r = await fetch(auth.server + "/api/upload", {
-      method: "POST", headers: { authorization: `Bearer ${auth.key}`, "content-type": file.type }, body: file,
+      method: "POST", redirect: "error", headers: { authorization: `Bearer ${auth.key}`, "content-type": file.type }, body: file,
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.status);
-    send({ t: "send", channel: S.text, text: $("msgInput").value, image: data.url });
+    if (channel !== S.text) throw new Error("Канал изменился. Выбери изображение снова.");
+    send({ t: "send", channel, text: $("msgInput").value, image: data.url });
     $("msgInput").value = "";
     $("toast").classList.add("hidden");
   } catch (e) {
@@ -987,7 +1035,7 @@ async function checkUpdate() {
     $("updateBadge").classList.remove("hidden");
     $("updateBtn").textContent = `Обновить до ${u.version}`;
     $("updateBtn").onclick = async () => {
-      if (S.room && !confirm("Обновление закроет приложение на полминуты. Продолжить?")) return;
+      if (S.room && !confirm("Открыть установщик и выйти из голосовой комнаты?")) return;
       $("updateBtn").textContent = "Скачиваю…";
       try { await invoke("install_update"); } catch (e) { toast("Обновление: " + e, 8000); $("updateBtn").textContent = "Повторить обновление"; }
     };
@@ -999,4 +1047,4 @@ setInterval(checkUpdate, 3 * 3600 * 1000);
 // ---------- запуск ----------
 
 applyPttKey();
-if (auth?.server && auth?.key) start(); else showLogin();
+resume();

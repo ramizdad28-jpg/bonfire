@@ -1,6 +1,6 @@
 [package]
 name = "bonfire"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Голосовой чат для своей компании"
 
@@ -8,6 +8,9 @@ description = "Голосовой чат для своей компании"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
+tempfile = "3"
+ed25519-dalek = "2"
 tauri = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
@@ -16,7 +19,7 @@ reqwest = { version = "0.12", default-features = false, features = ["native-tls"
 tokio = { version = "1", features = ["time"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Security_Cryptography"] }
 
 [profile.release]
 opt-level = "s"

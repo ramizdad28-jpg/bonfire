@@ -12,6 +12,7 @@ import { DurableObject } from "cloudflare:workers";
 
 const RTC = "https://rtc.live.cloudflare.com/v1/apps";
 const KEYS_FILE = "_admin/bonfire-keys.json";
+const profileId = (hash, entry) => (entry.original_hash || hash).slice(0, 12);
 const KEYS_TTL = 30_000;
 const MAX_IMAGE = 8 * 1024 * 1024;
 const IMAGE_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
@@ -53,19 +54,8 @@ export default {
         },
       });
     }
-    // Картинки отдаются по длинному случайному имени, чтобы их можно было показать в <img>.
     if (url.pathname.startsWith("/media/") && request.method === "GET") {
-      const name = url.pathname.slice(7);
-      if (!/^[A-Za-z0-9]{24}\.(png|jpg|webp|gif)$/.test(name)) return new Response("not found", { status: 404 });
-      const obj = await env.MEDIA.get(name);
-      if (!obj) return new Response("not found", { status: 404 });
-      return new Response(obj.body, {
-        headers: {
-          "content-type": obj.httpMetadata?.contentType || "application/octet-stream",
-          "cache-control": "public, max-age=31536000, immutable",
-          "access-control-allow-origin": "*",
-        },
-      });
+      return env.HUB.get(env.HUB.idFromName("main")).fetch(request);
     }
     if (url.pathname === "/" || url.pathname === "/health") {
       return json({ app: "bonfire", ok: true, realtime: env.REALTIME_APP_ID !== "CHANGE-ME" && !!env.REALTIME_APP_SECRET });
@@ -88,6 +78,9 @@ export class Hub extends DurableObject {
       CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, pos INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL,
         user_id TEXT NOT NULL, text TEXT NOT NULL, image TEXT, ts INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS messages_media ON messages(image) WHERE image IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS media_pass(ticket TEXT PRIMARY KEY, viewer TEXT NOT NULL, image TEXT NOT NULL, expires INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS media_expiry ON media_pass(expires);
       CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, id);
       CREATE TABLE IF NOT EXISTS friends (a TEXT NOT NULL, b TEXT NOT NULL, ok INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL,
         PRIMARY KEY (a, b));
@@ -106,6 +99,7 @@ export class Hub extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
     try {
+      if (url.pathname.startsWith("/media/") && request.method === "GET") return await this.media(request, url);
       if (url.pathname === "/api/ws") {
         if (request.headers.get("upgrade") !== "websocket") return json({ error: "нужен WebSocket" }, 426);
         const pair = new WebSocketPair();
@@ -127,6 +121,13 @@ export class Hub extends DurableObject {
     const data = obj ? await obj.json() : { keys: {} };
     const keys = new Map();
     for (const [hash, k] of Object.entries(data.keys || {})) if (!k.revoked) keys.set(hash, k);
+    const active = new Set();
+    for (const [hash, entry] of keys) {
+      if (entry.original_hash && (!/^[a-f0-9]{64}$/.test(entry.original_hash) || !data.keys[entry.original_hash]?.revoked)) throw new Error("invalid key rotation");
+      const id = profileId(hash, entry);
+      if (active.has(id)) throw new Error("duplicate profile");
+      active.add(id);
+    }
     this.keys = keys;
     this.keysAt = Date.now();
     this.syncUsers(keys);
@@ -139,10 +140,20 @@ export class Hub extends DurableObject {
     let changed = false;
     for (const [hash, k] of keys) {
       const name = String(k.name).slice(0, 24);
+      if (k.original_hash && !known.has(hash)) {
+        const id = profileId(hash,k);
+        const old = this.sql.exec("SELECT key_hash FROM users WHERE id=?", id).toArray()[0];
+        if (old) {
+          this.sql.exec("UPDATE users SET key_hash=? WHERE id=?", hash, id);
+          this.sql.exec("DELETE FROM media_pass WHERE viewer=?", id);
+          known.add(hash);
+          changed = true;
+        }
+      }
       if (!known.has(hash)) {
         const n = this.sql.exec("SELECT COUNT(*) AS n FROM users").one().n;
         this.sql.exec("INSERT INTO users (id, name, key_hash, color, owner, created) VALUES (?, ?, ?, ?, ?, ?)",
-          hash.slice(0, 12), name, hash, COLORS[n % COLORS.length], k.admin ? 1 : 0, Date.now());
+          profileId(hash,k), name, hash, COLORS[n % COLORS.length], k.admin ? 1 : 0, Date.now());
         changed = true;
       } else {
         const r = this.sql.exec("UPDATE users SET name = ?, owner = ? WHERE key_hash = ? AND (name != ? OR owner != ?)",
@@ -170,10 +181,10 @@ export class Hub extends DurableObject {
     const sockets = this.sockets();
     if (!sockets.length) return;
     const keys = await this.keyFile(true);
-    const ids = new Set([...keys.keys()].map((h) => h.slice(0, 12)));
+    const ids = new Set([...keys].map(([h,k]) => profileId(h,k)));
     for (const ws of sockets) {
       const a = ws.deserializeAttachment();
-      if (!ids.has(a.user.id)) {
+      if (!ids.has(a.user.id) || (a.loginHash && !keys.has(a.loginHash))) {
         this.send(ws, { t: "error", fatal: true, error: "ключ отозван" });
         ws.serializeAttachment({ user: null });
         ws.close(4003, "revoked");
@@ -183,11 +194,50 @@ export class Hub extends DurableObject {
     await this.ctx.storage.setAlarm(Date.now() + 60_000);
   }
 
+  // Older WebViews use <img> without Authorization. Give each viewer a short-lived,
+  // image-specific capability. Never put a login key into a URL.
+  attachment(ws, row) {
+    if (!row.image) return row;
+    const a = ws.deserializeAttachment();
+    if (!this.canUse(a.user, row.channel)) return { ...row, image: null };
+    if (a.privateMedia) return row;
+    const ticket = randomToken(32);
+    this.sql.exec("DELETE FROM media_pass WHERE expires <= ?", Date.now());
+    this.sql.exec("INSERT INTO media_pass VALUES (?, ?, ?, ?)", ticket, a.user.id, row.image, Date.now() + 3600000);
+    return { ...row, image: row.image + "?pass=" + ticket };
+  }
+
+  async media(request, url) {
+    const deny = () => new Response("not found", { status: 404, headers: { "cache-control": "no-store" } });
+    const path = url.pathname;
+    if (!/^\/media\/[A-Za-z0-9]{24}\.(png|jpg|webp|gif)$/.test(path)) return deny();
+    let user;
+    if (request.headers.has("authorization")) {
+      user = await this.userByKey(bearer(request));
+    } else {
+      const pass = url.searchParams.get("pass");
+      if (!/^[A-Za-z0-9]{32}$/.test(pass || "")) return deny();
+      const p = this.sql.exec("SELECT viewer FROM media_pass WHERE ticket=? AND image=? AND expires>?", pass, path, Date.now()).toArray()[0];
+      if (!p) return deny();
+      const keys = await this.keyFile();
+      if ([...keys].some(([h,k]) => profileId(h,k) === p.viewer)) user = { id: p.viewer };
+    }
+    if (!user || !this.sql.exec("SELECT channel FROM messages WHERE image=?", path).toArray()
+        .some(row => this.canUse(user, row.channel))) return deny();
+    const obj = await this.env.MEDIA.get(path.slice(7));
+    if (!obj || !Object.hasOwn(IMAGE_TYPES, obj.httpMetadata?.contentType)) return deny();
+    return new Response(obj.body, { headers: {
+      "content-type": obj.httpMetadata.contentType, "cache-control": "private, no-store",
+      "access-control-allow-origin": "*", "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox", "referrer-policy": "no-referrer"
+    } });
+  }
+
   async upload(request) {
     const user = await this.userByKey(bearer(request));
     if (!user) return json({ error: "нет доступа" }, 401);
     const type = (request.headers.get("content-type") || "").split(";")[0];
-    const ext = IMAGE_TYPES[type];
+    const ext = Object.hasOwn(IMAGE_TYPES, type) && IMAGE_TYPES[type];
     if (!ext) return json({ error: "можно только png, jpg, webp или gif" }, 415);
     const len = Number(request.headers.get("content-length") || 0);
     if (len > MAX_IMAGE) return json({ error: "картинка больше 8 МБ" }, 413);
@@ -216,6 +266,13 @@ export class Hub extends DurableObject {
 
   // Сообщение личного чата получают только двое.
   deliver(ch, msg, except) {
+    if (msg.message?.image) {
+      for (const ws of this.sockets()) {
+        if (ws !== except && (!ch.dm || ch.dm.includes(ws.deserializeAttachment().user.id)))
+          this.send(ws, { ...msg, message: this.attachment(ws, msg.message) });
+      }
+      return;
+    }
     if (!ch.dm) return this.broadcast(msg, except);
     const s = JSON.stringify(msg);
     for (const ws of this.sockets()) {
@@ -275,7 +332,8 @@ export class Hub extends DurableObject {
   presenceFor(viewer, all = this.presence()) {
     const rel = this.relations(viewer);
     const out = {};
-    for (const [id, p] of Object.entries(all)) {
+    for (let [id, p] of Object.entries(all)) {
+      if (!all[viewer]?.room || all[viewer].room !== p.room) p = { ...p, session: null, tracks: [] };
       if (id === viewer || rel.get(id) === "friend") out[id] = p;
       else if (p.room) out[id] = { ...p, status: "", hidden: true };
     }
@@ -319,7 +377,7 @@ export class Hub extends DurableObject {
       const user = await this.userByKey(m.key);
       if (!user) { this.send(ws, { t: "error", fatal: true, error: "ключ не подходит" }); return ws.close(4003, "bad key"); }
       user.owner = !!user.owner;
-      ws.serializeAttachment({ user, room: null, session: null, tracks: [], status: "" });
+      ws.serializeAttachment({ user, loginHash: await sha256(m.key), privateMedia: m.privateMedia === true, room: null, session: null, tracks: [], status: "" });
       this.sql.exec("UPDATE users SET last_seen = ? WHERE id = ?", Date.now(), user.id);
       this.send(ws, { t: "ready", me: user, users: this.usersList(user.id), channels: this.channelsList(),
         presence: this.presenceFor(user.id), dms: this.myDms(user.id).filter((d) => this.isFriend(user.id, d.channel.split(":").find((x) => x !== "dm" && x !== user.id))), realtime: !!this.env.REALTIME_APP_SECRET && this.env.REALTIME_APP_ID !== "CHANGE-ME" });
@@ -329,6 +387,10 @@ export class Hub extends DurableObject {
     }
     const user = a.user;
     try {
+      const keys = await this.keyFile();
+      const entry = a.loginHash ? keys.get(a.loginHash) : [...keys].find(([h,k]) => !k.original_hash && h.slice(0,12) === user.id)?.[1];
+      if (!entry) return ws.close(4003, "revoked");
+      user.owner = !!entry.admin;
       if (m.t === "ping") return this.send(ws, { t: "pong" });
       if (m.t === "profile") return this.profile(ws, a, m);
       if (!user.handle) return; // сначала имя и @ник
@@ -345,7 +407,7 @@ export class Hub extends DurableObject {
           const rows = this.sql.exec(
             "SELECT id, channel, user_id, text, image, ts FROM messages WHERE channel = ? AND id < ? ORDER BY id DESC LIMIT 50",
             String(m.channel), before).toArray().reverse();
-          return this.send(ws, { t: "history", channel: m.channel, messages: rows, more: rows.length === 50 });
+          return this.send(ws, { t: "history", channel: m.channel, messages: rows.map(row => this.attachment(ws, row)), more: rows.length === 50 });
         }
         case "search": {
           const q = String(m.q || "").trim().slice(0, 64);
@@ -353,7 +415,7 @@ export class Hub extends DurableObject {
           const rows = this.sql.exec(
             "SELECT id, channel, user_id, text, image, ts FROM messages WHERE text LIKE ? ESCAPE '\\' AND (channel NOT LIKE 'dm:%' OR instr(channel, ?) > 0) ORDER BY id DESC LIMIT 50",
             "%" + q.replace(/[\\%_]/g, (c) => "\\" + c) + "%", user.id).toArray();
-          return this.send(ws, { t: "search", q, messages: rows });
+          return this.send(ws, { t: "search", q, messages: rows.filter(row => this.canUse(user, row.channel)).map(row => this.attachment(ws, row)) });
         }
         case "send": {
           const ch = this.canUse(user, m.channel);
@@ -361,6 +423,10 @@ export class Hub extends DurableObject {
           const text = String(m.text || "").slice(0, 4000);
           const image = typeof m.image === "string" && /^\/media\/[A-Za-z0-9]{24}\.(png|jpg|webp|gif)$/.test(m.image) ? m.image : null;
           if (!text.trim() && !image) return;
+          if (image) {
+            const meta = await this.env.MEDIA.head(image.slice(7));
+            if (meta?.customMetadata?.by !== user.id || !this.canUse(user, ch.id)) return;
+          }
           const ts = Date.now();
           const id = this.sql.exec("INSERT INTO messages (channel, user_id, text, image, ts) VALUES (?, ?, ?, ?, ?) RETURNING id",
             ch.id, user.id, text, image, ts).one().id;
@@ -390,6 +456,8 @@ export class Hub extends DurableObject {
           if (room && (!a.session || m.session !== a.session)) {
             return this.send(ws, { t: "error", error: "сессия голоса не совпадает" });
           }
+          if (room && a.room && room !== a.room) return;
+          if (!room) a.session = null;
           a.room = room;
           a.tracks = room && Array.isArray(m.tracks)
             ? m.tracks.slice(0, 6).map((t) => ({ name: String(t.name).slice(0, 64), kind: t.kind === "video" ? "video" : "audio", role: String(t.role || "mic").slice(0, 12) }))
@@ -480,7 +548,7 @@ export class Hub extends DurableObject {
     };
     if (m.op === "session") {
       const res = await call("POST", "/sessions/new");
-      if (res.body) { a.session = res.body.sessionId; ws.serializeAttachment(a); }
+      if (res.body) { a.room = null; a.tracks = []; a.session = res.body.sessionId; ws.serializeAttachment(a); }
       return res;
     }
     if (!a.session) return { error: "нет сессии" };
@@ -491,8 +559,8 @@ export class Hub extends DurableObject {
         if (!Array.isArray(body.tracks) || body.tracks.some((t) => t.location !== "local")) return { error: "плохой запрос" };
         return call("POST", `${s}/tracks/new`, { sessionDescription: body.sessionDescription, tracks: body.tracks });
       case "pull": { // чужие дорожки: только из сессий тех, кто сейчас в голосе
-        const live = new Set(Object.values(this.presence()).map((p) => p.session).filter(Boolean));
-        if (!Array.isArray(body.tracks) || body.tracks.some((t) => t.location !== "remote" || !live.has(t.sessionId))) return { error: "дорожка недоступна" };
+        const live = Object.values(this.presence()).filter(p => a.room && p.room === a.room && p.session && p.session !== a.session);
+        if (!Array.isArray(body.tracks) || body.tracks.some((t) => t.location !== "remote" || !live.some(p => p.session === t.sessionId && p.tracks.some(tr => tr.name === t.trackName)))) return { error: "дорожка недоступна" };
         return call("POST", `${s}/tracks/new`, { tracks: body.tracks });
       }
       case "renegotiate":

@@ -3,6 +3,7 @@
 // открытие ссылок в браузере и обновление приложения.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod vault;
 use serde::Serialize;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -98,6 +99,10 @@ fn http() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
+fn valid_version(v: &str) -> bool {
+    v.split('.').count() == 3 && v.split('.').all(|p| p.parse::<u32>().is_ok_and(|n| n.to_string() == p))
+}
+
 fn parse(v: &str) -> Vec<u64> {
     v.trim_start_matches('v').split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
@@ -126,15 +131,15 @@ async fn latest() -> Result<Release, String> {
 #[tauri::command]
 async fn check_update() -> Result<Option<Release>, String> {
     let rel = latest().await?;
-    Ok((parse(&rel.version) > parse(VERSION)).then_some(rel))
+    Ok((valid_version(&rel.version) && parse(&rel.version) > parse(VERSION)).then_some(rel))
 }
 
-/// Скачать установщик из релиза на GitHub, поставить тихо и перезапуститься.
+/// Скачать установщик из релиза на GitHub, проверить подпись и открыть установщик.
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
     let rel = latest().await?;
     let prefix = format!("https://github.com/{REPO}/releases/download/");
-    if !rel.url.starts_with(&prefix) {
+    if !valid_version(&rel.version) || parse(&rel.version) <= parse(VERSION) || rel.url != format!("{prefix}v{}/{SETUP}", rel.version) {
         return Err("подозрительный адрес обновления, отменяю".into());
     }
     let data = http()?
@@ -149,27 +154,67 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
     if data.len() < 1_000_000 || &data[..2] != b"MZ" {
         return Err("установщик пришёл повреждённым, попробуй ещё раз".into());
     }
-    let setup = std::env::temp_dir().join(format!("Bonfire-Setup-{}.exe", rel.version));
-    std::fs::write(&setup, &data).map_err(|e| e.to_string())?;
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let script = format!(
-        "Start-Sleep -Seconds 2; Start-Process -Wait -FilePath '{}' -ArgumentList '/S'; Start-Process -FilePath '{}'",
-        setup.display().to_string().replace('\'', "''"),
-        me.display().to_string().replace('\'', "''")
-    );
+    let sig = http()?.get(format!("{}.sig", rel.url)).send().await.and_then(|r| r.error_for_status())
+        .map_err(|_| "Не удалось получить подпись Bonfire")?.text().await.map_err(|e| e.to_string())?;
+    check_signature(include_str!("../update.pub"), &rel.version, &data, &sig)?;
+    use std::io::Write;
+    let mut tmp = tempfile::Builder::new().prefix("verified-").suffix(".exe").tempfile()
+        .map_err(|e| e.to_string())?;
+    tmp.write_all(&data).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    let (_, setup) = tmp.keep().map_err(|e| e.to_string())?;
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(|e| format!("не удалось запустить установщик: {e}"))?;
+        use std::os::windows::fs::OpenOptionsExt;
+        // Hold a read-only share until Windows has opened the verified executable.
+        let mut locked = std::fs::OpenOptions::new().read(true).share_mode(1).open(&setup)
+            .map_err(|e| e.to_string())?;
+        let mut saved = Vec::new();
+        std::io::Read::read_to_end(&mut locked, &mut saved).map_err(|e| e.to_string())?;
+        if saved.as_slice() != data.as_ref() { return Err("Установщик изменён".into()); }
+        std::process::Command::new(&setup).spawn().map_err(|e| e.to_string())?;
     }
     #[cfg(not(windows))]
-    let _ = script;
+    return Err("Требуется Windows".into());
     app.exit(0);
     Ok(())
+}
+
+#[tauri::command]
+fn protect_login(key: String) -> Result<String, String> {
+    if key.len() != 51 || !key.starts_with("bf-") || !key.as_bytes()[3..].iter().all(u8::is_ascii_hexdigit) {
+        return Err("Неверный формат ключа".into());
+    }
+    vault::seal(&key)
+}
+#[tauri::command]
+fn restore_login(cipher: String) -> Result<String, String> {
+    vault::open(&cipher)
+}
+
+fn check_signature(key: &str, version: &str, body: &[u8], signature: &str) -> Result<(), String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let pk: [u8;32] = B64.decode(key.trim()).map_err(|_| "public key")?.try_into().map_err(|_| "public key")?;
+    let sig = Signature::from_slice(&B64.decode(signature.trim()).map_err(|_| "signature")?).map_err(|_| "signature")?;
+    let mut message = format!("Bonfire-Setup.exe\n{version}\n").into_bytes();
+    message.extend_from_slice(body);
+    VerifyingKey::from_bytes(&pk).map_err(|_| "public key")?.verify_strict(&message, &sig)
+        .map_err(|_| "Неверная подпись Bonfire. Установка отменена.".into())
+}
+
+#[cfg(test)]
+#[test]
+fn signed_version_and_payload() {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use ed25519_dalek::{Signer, SigningKey};
+    let sk = SigningKey::from_bytes(&[7;32]);
+    let key = B64.encode(sk.verifying_key().as_bytes());
+    let sig = B64.encode(sk.sign(b"Bonfire-Setup.exe\n1.2.3\npayload").to_bytes());
+    assert!(check_signature(&key,"1.2.3",b"payload",&sig).is_ok());
+    assert!(check_signature(&key,"1.2.4",b"payload",&sig).is_err());
+    assert!(check_signature(&key,"1.2.3",b"bad",&sig).is_err());
+    assert!(check_signature(&key,"1.2.3",b"payload","").is_err());
 }
 
 fn main() {
@@ -188,7 +233,7 @@ fn main() {
             ptt_thread(app.handle().clone(), vk);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![set_ptt, server, version, open_url, check_update, install_update])
+        .invoke_handler(tauri::generate_handler![protect_login, restore_login, set_ptt, server, version, open_url, check_update, install_update])
         .run(tauri::generate_context!())
         .expect("не удалось запустить Bonfire");
 }
