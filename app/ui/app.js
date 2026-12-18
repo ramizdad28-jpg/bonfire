@@ -230,7 +230,7 @@ function connect() {
   clearTimeout(wsTimer);
   const url = auth.server.replace(/^http/, "ws") + "/api/ws";
   ws = new WebSocket(url);
-  ws.onopen = () => { ws.send(JSON.stringify({ t: "hello", key: auth.key, privateMedia: true })); };
+  ws.onopen = () => { ws.send(JSON.stringify({ t: "hello", key: auth.key, privateMedia: true, groups: true })); };
   ws.onmessage = (e) => onMessage(JSON.parse(e.data));
   ws.onclose = (e) => {
     for (const [, w] of rpcWait) w.reject(new Error("связь пропала"));
@@ -238,6 +238,7 @@ function connect() {
     if (e.code === 4003) {
       if (voice) { voice.leave(); voice = null; }
       S.room = null;
+      closePop(); closeModal(); toggleFriends(false); S.me=null; S.users.clear(); S.channels=[]; S.text=null; S.msgs.clear(); $("messages").replaceChildren(); $("msgInput").value="";
       store.set("auth", null); auth = null;
       return showLogin("Ключ не подходит или его отозвали. Попроси новый.");
     }
@@ -258,7 +259,7 @@ function rtc(op, body) {
   return new Promise((resolve, reject) => {
     const id = ++rpcId;
     rpcWait.set(id, { resolve, reject });
-    send({ t: "rtc", id, op, body });
+    send({ t: "rtc", id, op, body, room: S.joinTarget || S.room });
     setTimeout(() => { if (rpcWait.delete(id)) reject(new Error("сервер голоса не ответил")); }, 15000);
   });
 }
@@ -269,17 +270,17 @@ function onMessage(m) {
       wsBackoff = 1000;
       S.me = m.me; S.realtime = m.realtime;
       S.users = new Map(m.users.map((u) => [u.id, u]));
-      S.channels = m.channels; S.presence = m.presence;
+      S.privateChats=m.privateChats===true; S.channels=m.groups||[]; S.presence=m.presence; S.more.clear(); S.typing.clear(); S.unread.clear();
       S.dms = new Map((m.dms || []).map((d) => [d.channel, d.ts]));
-      const texts = S.channels.filter((c) => c.kind === "text");
-      S.text = texts.find((c) => c.id === prefs.channel)?.id || (S.dms.has(prefs.channel) ? prefs.channel : texts[0]?.id);
+      S.text = permitted(prefs.channel) ? prefs.channel : null;
       S.msgs.clear();
-      send({ t: "history", channel: S.text });
+      if(S.text) send({ t:"history",channel:S.text });
+      if(!S.privateChats) $("serverName").textContent="· Личные чаты · для групп нужно обновить сервер";
       if (prefs.status) send({ t: "status", status: prefs.status });
       if (!S.me.handle) { showSetup(); break; }
       $("setup").classList.add("hidden"); $("main").classList.remove("hidden");
       renderAll();
-      if (S.rejoin) { const r = S.rejoin; S.rejoin = null; joinRoom(r); }
+      if (S.rejoin) { const r = S.rejoin; S.rejoin = null; if(permitted(r))joinRoom(r); }
       break;
     }
     case "profile":
@@ -295,12 +296,19 @@ function onMessage(m) {
       const was = S.users;
       S.users = new Map(m.users.map((u) => [u.id, u]));
       for (const u of S.users.values()) if (u.rel === "friend" && was.get(u.id)?.rel === "out") { sfx("peerIn"); toast(`${u.name} теперь в друзьях`); }
-      if (S.me?.handle) renderAll();
+      reconcile(); if (S.me?.handle) renderAll();
       break;
     }
-    case "channels": S.channels = m.channels; renderChannels(); break;
+    case "groups":
+      S.channels=m.groups; reconcile();
+      if(m.open) openText(m.open);
+      renderAll(); break;
+    case "call_ended":
+      if(S.room===m.room || S.joinTarget===m.room) {leaveRoom(true);toast("Звонок завершён");}
+      break;
     case "presence": onPresence(m.presence); break;
     case "history": {
+      if(!permitted(m.channel))break;
       const cur = S.msgs.get(m.channel) || [];
       const ids = new Set(cur.map((x) => x.id));
       S.msgs.set(m.channel, [...m.messages.filter((x) => !ids.has(x.id)), ...cur].sort((a, b) => a.id - b.id));
@@ -310,7 +318,10 @@ function onMessage(m) {
     }
     case "msg": {
       const msg = m.message;
+      if(!permitted(msg.channel))break;
+      if(group(msg.channel)) group(msg.channel).ts=msg.ts;
       if (S.msgs.has(msg.channel)) S.msgs.get(msg.channel).push(msg);
+      else if(S.text===msg.channel) S.msgs.set(msg.channel,[msg]);
       S.fresh.set("m" + msg.id, Date.now());
       if (msg.user_id !== S.me.id && prefs.msgSound && (document.hidden || msg.channel !== S.text || isDm(msg.channel))) sfx(isDm(msg.channel) ? "dm" : "msg");
       if (isDm(msg.channel)) S.dms.set(msg.channel, msg.ts);
@@ -330,7 +341,7 @@ function onMessage(m) {
     case "typing":
       if (m.channel === S.text) { S.typing.set(m.user, Date.now()); renderTyping(); }
       break;
-    case "search": showSearch(m); break;
+    case "search": showSearch({...m,messages:m.messages.filter(row=>permitted(row.channel))}); break;
     case "rtc": {
       const w = rpcWait.get(m.id);
       if (!w) return;
@@ -355,6 +366,11 @@ function onPresence(p) {
       if (was && !now) sfx("peerOut");
     }
     for (const id of Object.keys(before)) if (!p[id] && before[id].room === S.room && id !== S.me.id) sfx("peerOut");
+  }
+  if (S.privateChats) for(const [id,st] of Object.entries(p)){
+    if(id!==S.me?.id && st.room && permitted(st.room) && !Object.values(before).some(old=>old.room===st.room) && !S.room && !S.joining) {
+      sfx("dm");toast("Звонок · "+titleOf(st.room)+" — открой чат, чтобы присоединиться",6000);
+    }
   }
   if (S.watching && !p[S.watching]?.screen) stopWatching();
   syncPulls();
@@ -382,10 +398,10 @@ function announce() {
 }
 
 async function joinRoom(roomId) {
-  if (S.joining || S.room === roomId) return;
+  if (!S.privateChats || !permitted(roomId) || S.joining || S.room === roomId) return;
   if (!S.realtime) return toast("Голос ещё не настроен на сервере (нет ключа Realtime).", 7000);
   if (S.room) leaveRoom(true);
-  S.joining = true;
+  S.joining = true; S.joinTarget=roomId;
   renderChannels();
   try {
     voice = new Voice({
@@ -403,7 +419,8 @@ async function joinRoom(roomId) {
     voice.muted = !!prefs.muted;
     voice.deaf = !!prefs.deaf;
     voice.onScreenEnded = () => { sfx("shareOff"); announce(); renderVoiceBar(); };
-    await voice.join();
+    const pendingVoice=voice; try { await pendingVoice.join(); } catch(e) { pendingVoice.leave(); throw e; }
+    if(pendingVoice!==voice || !permitted(roomId)){pendingVoice.leave();return;}
     S.room = roomId;
     announce();
     sfx("join");
@@ -415,7 +432,7 @@ async function joinRoom(roomId) {
     voice = null;
     S.room = null;
   } finally {
-    S.joining = false;
+    S.joining = false; S.joinTarget=null;
     renderAll();
   }
 }
@@ -521,51 +538,98 @@ function roomMembers(roomId) {
   return Object.entries(S.presence).filter(([, p]) => p.room === roomId).map(([id, p]) => ({ id, ...p }));
 }
 
-function renderChannels() {
-  const vl = $("voiceList"), tl = $("textList");
-  vl.replaceChildren(); tl.replaceChildren();
-  for (const c of S.channels.filter((x) => x.kind === "voice")) {
-    const members = roomMembers(c.id);
-    const joined = S.room === c.id;
-    vl.append(el("button", { class: `chan voice ${joined ? "joined" : ""}`, "data-id": c.id, onclick: () => joinRoom(c.id) },
-      svg(ICON_VOICE), el("span", {}, c.name),
-      el("span", { class: "count" }, S.joining && !joined ? "" : members.length ? String(members.length) : "")));
-    if (members.length) {
-      vl.append(el("div", { class: "members" }, members.map((p) => {
-        const u = user(p.id);
-        const tag = p.screen ? el("span", { class: "live" }, "ЭКРАН") :
-          el("span", { class: "tag" }, p.deaf ? "без звука" : p.muted ? "мик выкл" :
-            p.id !== S.me.id && (prefs.volumes[p.id] ?? 100) !== 100 ? `${prefs.volumes[p.id]}%` : "");
-        const pop = Date.now() - (S.fresh.get(p.id) || 0) < 700;
-        return el("button", { class: `member ${pop ? "pop" : ""}`, onclick: (e) => friendPop(p.id, e) }, avatar(u), el("span", {}, u.name), tag);
-      })));
-    }
+const friends = () => [...S.users.values()].filter(u=>u.rel==="friend" && !u.gone);
+const group = id => S.channels.find(c=>c.id===id);
+const permitted = id => isDm(id) ? friends().some(u=>dmWith(u.id)===id) : !!group(id);
+const titleOf = id => isDm(id) ? user(dmOther(id)).name : group(id)?.name;
+function reconcile() {
+  for (const map of [S.dms,S.msgs,S.unread,S.more]) for (const id of map.keys()) if (!permitted(id)) map.delete(id);
+  if (S.room && !permitted(S.room)) leaveRoom(true);
+  if (S.text && !permitted(S.text)) { S.text=null; S.typing.clear(); $("msgInput").value=""; closeModal(); }
+}
+function toggleFriends(show) {
+  $("friends").classList.toggle("hidden",!show);
+  if(show) $("addFriendInput").focus();
+}
+$("friendsBtn").onclick=()=>toggleFriends($("friends").classList.contains("hidden"));
+$("hideFriends").onclick=()=>toggleFriends(false);
+addEventListener("keydown",e=>{ if(e.key==="Escape") toggleFriends(false); });
+function choose(multi) {
+  toggleFriends(false);
+  if(multi && !S.privateChats) return toast("Для групп нужно обновить сервер Bonfire. Личные сообщения уже доступны.");
+  const peers=friends(), selected=new Set();
+  const name=el("input",{maxlength:48,placeholder:"Название группы",required:true});
+  const submit=el("button",{class:"primary",disabled:true},"Создать группу");
+  const count=el("p",{class:"muted"},"Выбери от 2 до 15 друзей");
+  const update=()=>{submit.disabled=!name.value.trim() || selected.size<2 || selected.size>15; count.textContent="Выбрано "+selected.size+" · от 2 до 15 друзей";};
+  name.oninput=update;
+  const form=el("form",{class:"card"},el("h2",{},multi?"Новая группа":"Новый чат"),
+    multi?name:null,multi?count:null,
+    peers.map(u=>{
+      const cb=el("input",{type:"checkbox",onchange:e=>{if(e.target.checked) selected.add(u.id); else selected.delete(u.id);update();}});
+      return el(multi?"label":"button",multi?{class:"person pick"}:{class:"person",type:"button",onclick:()=>{closeModal();openText(dmWith(u.id));}},
+        avatar(u),el("span",{class:"grow"},u.name+" · @"+u.handle),multi?cb:null);
+    }),
+    peers.length<(multi?2:1)?el("button",{type:"button",class:"pill",onclick:()=>{closeModal();toggleFriends(true);}},"Найти друзей по @нику"):null,
+    multi?submit:null,el("button",{type:"button",class:"pill",onclick:closeModal},"Отмена"));
+  form.onsubmit=e=>{e.preventDefault(); if(!multi || submit.disabled)return;
+    send({t:"create_group",name:name.value.trim(),members:[...selected]});closeModal();};
+  openModal(form);if(multi)name.focus();
+}
+$("newChat").onclick=()=>choose(false);
+$("newGroup").onclick=()=>choose(true);
+$("details").onclick=()=>{
+  const g=group(S.text); if(!g)return;
+  openModal(el("div",{class:"card"},el("h2",{},g.name),
+    g.members.map(uid=>el("div",{class:"person"},avatar(user(uid)),user(uid).name)),
+    el("button",{class:"pill danger",onclick:()=>{
+      if(!confirm("Покинуть группу? Доступ к истории будет закрыт. Текущий звонок группы завершится для всех."))return;
+      send({t:"leave_group",channel:g.id});closeModal();
+    }},"Покинуть группу"),el("button",{class:"pill",onclick:closeModal},"Закрыть")));
+};
+$("call").onclick=()=>{
+  if(S.room===S.text)return leaveRoom(false);
+  if(S.room && !confirm("Выйти из текущего звонка и подключиться к другому?"))return;
+  joinRoom(S.text);
+};
+function renderChannels(){
+  const gl=$("groupList"),dl=$("dmList");
+  gl.replaceChildren();dl.replaceChildren();
+  const row=(id,label,pic)=>{
+    const n=S.unread.get(id), live=roomMembers(id).length;
+    return el("button",{class:"chan"+(S.text===id?" active":""),onclick:()=>openText(id)},pic,
+      el("span",{class:"grow clip"},label),live?el("span",{class:"ok"},svg(ICON_VOICE)," "+live):null,
+      n?el("span",{class:"badge"},n):null);
+  };
+  for(const g of [...S.channels].sort((a,b)=>b.ts-a.ts))
+    gl.append(row(g.id,g.name,el("span",{class:"groupPic"},initial(g.name))));
+  $("groupTitle").classList.toggle("hidden",!gl.childNodes.length);
+  for(const u of friends().sort((a,b)=>(S.dms.get(dmWith(b.id))||0)-(S.dms.get(dmWith(a.id))||0))){
+    const av=avatar(u);if(S.presence[u.id])av.append(el("span",{class:"online"}));
+    dl.append(row(dmWith(u.id),u.name,av));
   }
-  for (const c of S.channels.filter((x) => x.kind === "text")) {
-    const n = S.unread.get(c.id);
-    tl.append(el("button", { class: `chan ${S.text === c.id ? "active" : ""}`, "data-id": c.id, onclick: () => openText(c.id) },
-      el("span", { class: "hash" }, "#"), c.name, n ? el("span", { class: "badge" }, String(n)) : null));
-  }
-  const dl = $("dmList");
-  dl.replaceChildren();
-  const dms = [...S.dms].sort((a, b) => b[1] - a[1]);
-  if (S.text && isDm(S.text) && !S.dms.has(S.text)) dms.unshift([S.text, Date.now()]);
-  for (const [ch] of dms) {
-    const u = user(dmOther(ch));
-    if (u.gone || u.rel !== "friend") continue;
-    const n = S.unread.get(ch);
-    dl.append(el("button", { class: `chan ${S.text === ch ? "active" : ""}`, "data-dm": ch, onclick: () => openText(ch) },
-      avatar(u), el("span", {}, u.name), n ? el("span", { class: "badge" }, String(n)) : null));
-  }
-  $("dmTitle").classList.toggle("hidden", !dl.childNodes.length);
-  $("ownerTools").classList.toggle("hidden", !S.me?.owner);
+  $("dmTitle").classList.toggle("hidden",!dl.childNodes.length);
+  const pending=[...S.users.values()].filter(u=>u.rel==="in"&&!u.gone).length;
+  $("pending").textContent=String(pending);$("pending").classList.toggle("hidden",!pending);
+  const g=group(S.text), members=S.text ? roomMembers(S.text) : [];
+  $("details").classList.toggle("hidden",!g);
+  $("details").textContent=g?"Участники · "+g.members.length:"";
+  const call=$("call");
+  call.classList.toggle("hidden",!S.text || !S.privateChats);
+  call.disabled=S.joining;
+  call.textContent=S.joining?"Подключение…":S.text && S.room===S.text?"Выйти из звонка":members.length?"Присоединиться":"Позвонить";
+  call.classList.toggle("danger",!!S.room && S.room===S.text);
+  const bar=$("live");
+  bar.classList.toggle("hidden",!members.length || !S.privateChats);
+  bar.replaceChildren(...members.map(p=>el("button",{class:"pill member",onclick:e=>friendPop(p.id,e)},avatar(user(p.id)),
+    user(p.id).name,p.screen?" · экран":p.muted?" · микрофон выкл.":"")));
   renderVoiceBar();
 }
 
 function renderVoiceBar() {
   $("voiceStatus").classList.toggle("hidden", !S.room);
   if (!S.room) return;
-  $("voiceRoomName").textContent = S.channels.find((c) => c.id === S.room)?.name || "";
+  $("voiceRoomName").textContent = titleOf(S.room) || "";
   $("shareBtn").textContent = voice?.screen ? "Остановить показ" : "Показать экран";
   $("shareBtn").classList.toggle("on", !!voice?.screen);
 }
@@ -600,7 +664,7 @@ function renderPeople() {
     const p = S.presence[u.id];
     if (p) {
       nOn++;
-      const room = p.room ? S.channels.find((c) => c.id === p.room)?.name : null;
+      const room = p.room && permitted(p.room) ? titleOf(p.room) : null;
       const st = p.screen ? "Показывает экран" : p.status || (room ? `В голосе · ${room}` : "В сети");
       const av = avatar(u); av.append(el("span", { class: "online" }));
       on.append(el("button", { class: "person", onclick: (e) => friendPop(u.id, e) }, av,
@@ -635,13 +699,21 @@ function renderMessages(scroll) {
   const box = $("messages");
   const dm = isDm(S.text) && S.me;
   const ch = dm ? { name: user(dmOther(S.text)).name } : S.channels.find((c) => c.id === S.text);
-  $("chanHash").textContent = dm ? "@" : "#";
-  $("chanName").textContent = ch ? ch.name + (dm ? " · личный чат" : "") : "";
-  $("msgInput").placeholder = ch ? (dm ? "Личное сообщение…" : `Написать в #${ch.name}… (картинку можно просто вставить)`) : "";
+  $("chanHash").textContent = dm ? "@" : ch ? "◉" : "";
+  $("chanName").textContent=ch?.name || "Bonfire";
+  $("composer").classList.toggle("hidden",!ch);
+  $("msgInput").placeholder=dm?"Личное сообщение…":"Сообщение группе…";
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   const prevH = box.scrollHeight, prevTop = box.scrollTop;
   box.replaceChildren();
   const list = S.msgs.get(S.text) || [];
+  if(!ch || !list.length) {
+    const welcome=el("div",{class:"welcome"},
+      el("h1",{},ch?ch.name:"С кем пообщаемся?"),
+      el("p",{class:"muted"},ch?(dm?"Начни личный разговор":"Сообщения видят только участники группы"):"Выбери друга или собери компанию"),
+      ch?null:el("div",{},el("button",{class:"primary",onclick:()=>choose(false)},"Новый чат"),el("button",{class:"pill",onclick:()=>choose(true)},"Создать группу")));
+    box.append(welcome);
+  }
   if (S.more.get(S.text)) {
     box.append(el("button", { class: "pill more", onclick: () => send({ t: "history", channel: S.text, before: list[0]?.id }) }, "Показать раньше"));
   }
@@ -650,9 +722,9 @@ function renderMessages(scroll) {
     if (!prev || fmtDay(prev.ts) !== fmtDay(m.ts)) box.append(el("div", { class: "day" }, fmtDay(m.ts)));
     const cont = prev && prev.user_id === m.user_id && m.ts - prev.ts < 5 * 60000 && fmtDay(prev.ts) === fmtDay(m.ts);
     const u = user(m.user_id);
-    const canDel = m.user_id === S.me?.id || (S.me?.owner && !isDm(m.channel));
+    const canDel = m.user_id === S.me?.id;
     const isNew = Date.now() - (S.fresh.get("m" + m.id) || 0) < 600;
-    box.append(el("div", { class: `msg ${cont ? "cont" : ""} ${isNew ? (m.user_id === S.me?.id ? "new mine" : "new") : ""}` }, avatar(u),
+    box.append(el("div", { class: `msg ${m.user_id===S.me?.id?"own":""} ${cont ? "cont" : ""} ${isNew ? (m.user_id === S.me?.id ? "new mine" : "new") : ""}` }, avatar(u),
       el("div", { class: "body" },
         cont ? null : el("div", { class: "head" }, el("span", { class: "who", style: `color:${u.color}` }, u.name), el("span", { class: "when" }, fmtTime(m.ts))),
         m.text ? el("div", { class: "text" }, linkify(m.text)) : null,
@@ -706,6 +778,7 @@ function lightbox(src) {
 }
 
 function openText(id) {
+  if(!permitted(id))return; toggleFriends(false); if(S.text!==id) $("msgInput").value="";
   S.text = id;
   prefs.channel = id; savePrefs();
   S.unread.delete(id);
@@ -725,13 +798,14 @@ $("msgInput").addEventListener("input", () => {
 $("composer").onsubmit = (e) => {
   e.preventDefault();
   const text = $("msgInput").value;
-  if (!text.trim()) return;
+  if (!text.trim() || !permitted(S.text)) return;
+  if(ws?.readyState!==1)return toast("Нет связи. Попробуй ещё раз.");
   send({ t: "send", channel: S.text, text });
   $("msgInput").value = "";
 };
 
 async function uploadImage(file) {
-  const channel = S.text;
+  const channel = S.text; if(!permitted(channel)) return;
   if (!file || !file.type.startsWith("image/")) return;
   if (file.size > 8 * 1024 * 1024) return toast("Картинка больше 8 МБ");
   toast("Загружаю картинку…", 20000);
@@ -866,9 +940,6 @@ function closeModal() {
 $("modal").addEventListener("mousedown", (e) => { if (e.target === $("modal")) closeModal(); });
 addEventListener("keydown", (e) => { if (e.key === "Escape" && !capturing) { closeModal(); closePop(); } });
 
-$("addText").onclick = () => { const n = prompt("Название текстового канала"); if (n) send({ t: "add_channel", kind: "text", name: n }); };
-$("addVoice").onclick = () => { const n = prompt("Название голосовой комнаты"); if (n) send({ t: "add_channel", kind: "voice", name: n }); };
-
 // ---------- настройки ----------
 
 const VK = (code) => {
@@ -1002,15 +1073,6 @@ async function openSettings() {
   invoke("version").then((ver) => { const l = $("verLabel"); if (l) l.textContent = "версия " + ver; }).catch(() => {});
 }
 $("settingsBtn").onclick = openSettings;
-
-// Удаление канала владельцем: правая кнопка мыши.
-$("main").addEventListener("contextmenu", (e) => {
-  const b = e.target.closest(".chan");
-  if (!b || !S.me?.owner) return;
-  e.preventDefault();
-  const c = S.channels.find((x) => x.id === b.dataset.id);
-  if (c && confirm(`Удалить «${c.name}»? История сообщений канала тоже удалится.`)) send({ t: "remove_channel", id: c.id });
-});
 
 // Микрофон или наушники отключили/подключили: переподключаемся сами.
 navigator.mediaDevices?.addEventListener("devicechange", async () => {

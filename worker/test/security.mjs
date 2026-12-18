@@ -24,7 +24,7 @@ async function fixture() {
   const env = { KEYS:{ get:async()=>({json:async()=>({keys})}) },
     MEDIA:{get:async()=>({body:"sample",httpMetadata:{contentType:"image/png"}})},
     REALTIME_APP_ID:"test",REALTIME_APP_SECRET:"test" };
-  const ctx = {storage:{sql}, getWebSockets:()=>[]};
+  const ctx = {storage:{sql,transactionSync:fn=>fn()}, getWebSockets:()=>[]};
   const hub = new Hub(ctx,env);
   const a = await hub.userByKey(one), b = await hub.userByKey(two);
   const ch = "dm:"+[a.id,b.id].sort().join(":");
@@ -64,15 +64,73 @@ test("key rotation preserves the profile and friendships", async()=>{
   assert.equal(rotated.owner,1);
   assert.ok(hub.isFriend(rotated.id,b.id));
 });
-test("only advertised tracks in the same room can be pulled",async t=>{
-  const {hub}=await fixture();
-  hub.presence=()=>({other:{room:"v1",session:"peer",tracks:[{name:"mic"}]}});
+test("Only a participant in the same call can subscribe to published tracks",async t=>{
+  const {hub,a,ch}=await fixture();
+  hub.presence=()=>({other:{room:ch,session:"peer",tracks:[{name:"mic"}]}});
   const http=t.mock.method(globalThis,"fetch",async()=>Response.json({ok:true}));
-  const pull=(room,trackName)=>hub.rtc(null,{room,session:"me"},
+  const pull=(room,trackName)=>hub.rtc(null,{user:a,room,scope:ch,session:"me"},
     {op:"pull",body:{tracks:[{trackName,location:"remote",sessionId:"peer"}]}});
   assert.ok((await pull("v2","mic")).error);
   assert.ok((await pull(null,"mic")).error);
-  assert.ok((await pull("v1","other")).error);
+  assert.ok((await pull(ch,"other")).error);
   assert.equal(http.mock.callCount(),0);
-  assert.ok((await pull("v1","mic")).body.ok);
+  assert.ok((await pull(ch,"mic")).body.ok);
+});
+
+test("Closed conversations, search, attachments, membership and voice", async t=>{
+  const {hub,sql,keys,a,b,ch,media}=await fixture();
+  keys[id(next)]={name:"Fourth"};
+  await hub.keyFile(true);
+  const c=await hub.userByKey(three), outsider=await hub.userByKey(next);
+  const users=[a,b,c,outsider];
+  for(const u of users) {u.handle="p"+u.id;sql.exec("UPDATE users SET handle=? WHERE id=?",u.handle,u.id);}
+  const sockets=users.map((user,i)=>{
+    let state={user,loginHash:id([one,two,three,next][i]),groups:true,privateMedia:true};
+    return {log:[],deserializeAttachment:()=>structuredClone(state),serializeAttachment:s=>{state=structuredClone(s);},send(m){this.log.push(JSON.parse(m));}};
+  });
+  hub.ctx.getWebSockets=()=>sockets;
+  const post=(n,m)=>hub.webSocketMessage(sockets[n],JSON.stringify(m));
+  const last=(n,k)=>sockets[n].log.findLast(e=>e.t===k);
+  const create=()=>post(0,{t:"create_group",name:"Team",members:[b.id,c.id]});
+  await create();assert.equal(hub.groupsFor(a.id).length,0);
+  sql.exec("INSERT INTO friends VALUES(?,?,1,0)",a.id,c.id);
+  sql.exec("INSERT INTO friends VALUES(?,?,1,0)",a.id,outsider.id);
+  await create();
+  const room=last(0,"groups")?.open;assert.ok(room);
+  assert.equal(hub.groupsFor(c.id)[0].members.length,3);
+  assert.equal(hub.groupsFor(outsider.id).length,0);
+  sql.exec("INSERT INTO channels VALUES('t1','text','old',0)");
+  assert.equal(hub.canUse(a,"t1"),null);
+  await post(0,{t:"remove_channel",id:ch});
+  assert.equal(sql.exec("SELECT count(*) n FROM messages WHERE channel=?",ch).one().n,1);
+  const payload={channel:room,text:"hello group"};
+  await post(1,{t:"send",...payload});assert.equal(last(2,"msg").message.text,payload.text);
+  assert.equal(last(3,"msg"),undefined);
+  await post(3,{t:"send",...payload,text:"x"});
+  await post(3,{t:"history",channel:room});assert.equal(last(3,"history"),undefined);
+  await post(2,{t:"history",channel:room});assert.equal(last(2,"history").messages.length,1);
+  await post(0,{t:"search",q:"hello"});assert.equal(last(0,"search").messages.length,2);
+  await post(3,{t:"search",q:"hello"});assert.equal(last(3,"search").messages.length,0);
+  const image=img.replaceAll("aaaa","bbbb");
+  sql.exec("INSERT INTO messages(channel,user_id,text,image,ts) VALUES(?,?,'img',?,0)",room,a.id,image);
+  assert.equal((await media(image,next)).status,404);
+  assert.equal((await media(image,three)).status,200);
+  let num=0;
+  const http=t.mock.method(globalThis,"fetch",async()=>Response.json({sessionId:"s"+(++num)}));
+  const session={t:"rtc",op:"session",room};
+  await post(3,session);assert.ok(last(3,"rtc").error);assert.equal(http.mock.callCount(),0);
+  for(const i of [0,1,2]){
+    await post(i,session);
+    await post(i,{t:"voice",room,session:last(i,"rtc").body.sessionId,tracks:[{name:"mic"}]});
+  }
+  assert.equal(last(1,"presence").presence[c.id].session,"s3");
+  assert.equal(last(3,"presence").presence[a.id].room,null);
+  assert.equal(last(3,"presence").presence[c.id],undefined);
+  await post(2,{t:"leave_group",channel:room});
+  assert.equal(last(0,"call_ended").room,room);
+  assert.equal(hub.canUse(c,room),null);
+  assert.equal((await media(image,three)).status,404);
+  await post(2,session);assert.ok(last(2,"rtc").error);
+  await post(0,{t:"send",channel:room,text:"after"});
+  assert.equal(last(2,"msg").message.text,payload.text);
 });

@@ -192,3 +192,37 @@ textarea{resize:none}
 .update .link{animation:dot 2s ease-in-out infinite;border-radius:6px}
 
 @media (prefers-reduced-motion: reduce){*{animation:none !important;transition:none !important}}
+
+/* Conversations */
+:root{--bg0:#171717;--bg1:#212121;--bg2:#171717;--bg3:#303030;--bg4:#3a3a3a;--line:#ffffff12;--line2:#ffffff24;--text:#f4f4f4;--text2:#efefef;--muted:#aaa;--accent:#f5f5f5;--ok:#60d4ae;--danger:#87342f}
+.titlebar{border:0}.titlebar .logo{stroke:#ff9861}.brand{letter-spacing:.02em}
+.main{position:relative}.rooms{width:266px;padding-top:10px;border:none}.rooms>*{flex-shrink:0}
+.chan{color:var(--text);padding:10px 12px;border-radius:12px;gap:12px}.chan:hover,.person:hover,.member:hover{background:#ffffff0d}.chan.active{background:#ffffff18;font-weight:500}.chan .avatar{position:relative}
+.action{margin-top:0;font-weight:500}.action svg{width:19px;height:19px;stroke-width:1.75}
+.groupPic{width:26px;height:26px;text-align:center;line-height:26px;border-radius:9px;background:#46414f;color:#e3cfff}
+.section{font-size:13px;font-weight:500;letter-spacing:0;padding:24px 20px 6px}
+.clip,.chat-head .title,.me .name{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.me{background:var(--bg2);position:sticky;bottom:0;padding:16px 12px}.me .grow{min-width:0}
+.people{position:absolute;inset:0 0 0 auto;width:300px;box-shadow:-12px 0 36px #0003;z-index:10;padding:18px}
+.drawer-head{display:flex;align-items:center;justify-content:space-between;font-size:18px;font-weight:600}
+.pick{flex-direction:row;cursor:pointer;font-size:14px;color:var(--text)}.pick input{margin-left:auto;accent-color:#60d4ae}
+.chat-head{height:60px;border-bottom:0}.chat-head .title{font-weight:600;font-size:17px}
+.chat-head .pill,.search{flex-shrink:0}.chat-head .search{background:transparent;border:1px solid var(--line2);border-radius:24px}
+#call:not(.danger),.primary,.composer .icon.accent{background:#f4f4f4;color:#171717;border-radius:24px}
+#call,.welcome button{padding:10px 16px;border-radius:22px;font-size:14px;font-weight:500}
+.welcome{text-align:center;margin:auto;max-width:90%;overflow-wrap:anywhere;padding-bottom:5vh}.welcome h1{font-size:30px;font-weight:550;letter-spacing:-.7px;margin:0}.welcome p{font-size:15px;margin:12px 0 24px}.welcome button{margin:4px}
+.messages{padding:16px max(24px,calc((100% - 760px)/2)) 20px;gap:5px}.messages>*{flex-shrink:0}
+.msg{padding:9px 0}.msg .text{font-size:15px;line-height:1.62;overflow-wrap:anywhere}.msg .text a{color:#8acbff}.msg:hover{background:none}.msg .avatar{width:30px;height:30px}
+.msg.own{align-self:flex-end;max-width:80%;background:#303030;border-radius:22px;padding:10px 18px}.msg.own .avatar,.msg.own .who{display:none}.msg.own .head{justify-content:flex-end}.msg.own .del{right:100%;margin-right:6px}
+.msg img{max-width:min(420px,100%)}.day{color:var(--muted)}
+.composer,.typing{box-sizing:border-box;width:min(760px,calc(100% - 48px));align-self:center}
+.composer{margin:4px 0 26px;padding:11px 12px;border:1px solid #ffffff0f;border-radius:30px;background:#303030;box-shadow:0 4px 12px #0001}
+.composer:focus-within{border-color:#ffffff30}.composer #msgInput{font-size:15px;min-width:0}.composer .icon{border-radius:50%;width:36px;height:36px}
+.composer .icon.accent svg{stroke:#111}.composer svg{width:20px;height:20px}
+#live{display:flex;gap:8px;flex-wrap:wrap;padding:6px 20px}#live .member{width:auto;border-radius:20px;background:#ffffff0d}
+.card{background:#292929;border-radius:22px}.card input{background:#212121}.card .primary{padding:12px 18px}.pill.on{background:#414141}
+.voice-status{background:#1b302a}.ok{color:var(--ok)}
+button:focus-visible{outline:2px solid #99cfff;outline-offset:-2px}button:disabled{opacity:.55}
+@media(max-width:1050px){.rooms{width:235px}.search input{width:106px}.chat-head{gap:6px;padding:0 14px}}
+
+.chan .online{position:absolute;bottom:-2px;right:-2px;width:10px;height:10px;border-radius:50%;background:var(--ok);border:2px solid var(--bg2)}.chan .grow,.pick .grow{flex:1}.chat-head .title{max-width:45%}.chat-head .search{width:clamp(128px,16vw,220px)}.pick{overflow-wrap:anywhere}

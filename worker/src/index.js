@@ -6,7 +6,7 @@
 // Вход только по личным ключам. Ключи выдаёт владелец в меню fotw-publish (пункт 8),
 // они лежат в бакете игры как SHA-256 в _admin/bonfire-keys.json. Открытой регистрации нет.
 // При первом входе человек сам выбирает имя и @ник. Видны друг другу только друзья:
-// дружба по заявке через поиск по точному @нику. Общие каналы и комнаты — для всех с ключом.
+// дружба по заявке через поиск по точному @нику. Текст и голос доступны только участникам беседы.
 
 import { DurableObject } from "cloudflare:workers";
 
@@ -17,9 +17,6 @@ const KEYS_TTL = 30_000;
 const MAX_IMAGE = 8 * 1024 * 1024;
 const IMAGE_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 const COLORS = ["#8FB8E8", "#C9A2E6", "#E6C27A", "#9AD0B0", "#F0A07A", "#E89AB8", "#A8C66C", "#7FC8D6"];
-const DEFAULT_TEXT = ["общий", "скрины-и-клипы", "во-что-играем"];
-const DEFAULT_VOICE = ["У костра", "Тихая палатка", "Рейд / игра"];
-
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), {
     status,
@@ -58,7 +55,7 @@ export default {
       return env.HUB.get(env.HUB.idFromName("main")).fetch(request);
     }
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ app: "bonfire", ok: true, realtime: env.REALTIME_APP_ID !== "CHANGE-ME" && !!env.REALTIME_APP_SECRET });
+      return json({ app: "bonfire", version:"0.3.0", privateChats:true, ok: true, realtime: env.REALTIME_APP_ID !== "CHANGE-ME" && !!env.REALTIME_APP_SECRET });
     }
     if (url.pathname.startsWith("/api/")) {
       const hub = env.HUB.get(env.HUB.idFromName("main"));
@@ -75,6 +72,9 @@ export class Hub extends DurableObject {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL,
         color TEXT NOT NULL, owner INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, last_seen INTEGER);
+      CREATE TABLE IF NOT EXISTS chat_groups (id TEXT PRIMARY KEY, title TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS participants (room TEXT NOT NULL, uid TEXT NOT NULL, PRIMARY KEY(room,uid));
+      CREATE INDEX IF NOT EXISTS by_user ON participants(uid,room);
       CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, pos INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL,
         user_id TEXT NOT NULL, text TEXT NOT NULL, image TEXT, ts INTEGER NOT NULL);
@@ -88,10 +88,7 @@ export class Hub extends DurableObject {
     // 0.2: свои имя и @ник (name из файла ключей остаётся подписью для админа)
     for (const col of ["handle TEXT", "display TEXT"]) { try { this.sql.exec(`ALTER TABLE users ADD COLUMN ${col}`); } catch {} }
     this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_handle ON users(handle)");
-    if (this.sql.exec("SELECT COUNT(*) AS n FROM channels").one().n === 0) {
-      DEFAULT_TEXT.forEach((n, i) => this.sql.exec("INSERT INTO channels VALUES (?, 'text', ?, ?)", `t${i + 1}`, n, i));
-      DEFAULT_VOICE.forEach((n, i) => this.sql.exec("INSERT INTO channels VALUES (?, 'voice', ?, ?)", `v${i + 1}`, n, i));
-    }
+
   }
 
   // ---------- HTTP ----------
@@ -130,6 +127,15 @@ export class Hub extends DurableObject {
     }
     this.keys = keys;
     this.keysAt = Date.now();
+    // Drop stale sockets before broadcasting changes, including after a key rotation.
+    for(const ws of this.sockets()){
+      const a=ws.deserializeAttachment();
+      if(a.loginHash && !keys.has(a.loginHash)){
+        if(a.room) this.endCalls(a.room);
+        ws.serializeAttachment({user:null});
+        ws.close(4003,"revoked");
+      }
+    }
     this.syncUsers(keys);
     return keys;
   }
@@ -184,6 +190,7 @@ export class Hub extends DurableObject {
     const ids = new Set([...keys].map(([h,k]) => profileId(h,k)));
     for (const ws of sockets) {
       const a = ws.deserializeAttachment();
+      if (!a.user) continue;
       if (!ids.has(a.user.id) || (a.loginHash && !keys.has(a.loginHash))) {
         this.send(ws, { t: "error", fatal: true, error: "ключ отозван" });
         ws.serializeAttachment({ user: null });
@@ -250,7 +257,7 @@ export class Hub extends DurableObject {
 
   // ---------- WebSocket ----------
 
-  // Можно ли этому человеку читать и писать в канал: общий текстовый или свой личный чат.
+  // Можно ли этому человеку читать и писать в канал: группа или личный чат.
   canUse(user, channel) {
     const ch = String(channel || "");
     const dm = ch.match(/^dm:([0-9a-f]{12}):([0-9a-f]{12})$/);
@@ -258,25 +265,67 @@ export class Hub extends DurableObject {
       if (dm[1] >= dm[2] || (dm[1] !== user.id && dm[2] !== user.id)) return null;
       const other = dm[1] === user.id ? dm[2] : dm[1];
       if (!this.isFriend(user.id, other)) return null;
-      return { id: ch, dm: [dm[1], dm[2]] };
+      return { id: ch, recipients: [dm[1], dm[2]] };
     }
-    const row = this.sql.exec("SELECT id FROM channels WHERE id = ? AND kind = 'text'", ch).toArray()[0];
-    return row ? { id: row.id, dm: null } : null;
+    if (!/^g:[a-zA-Z0-9]{20}$/.test(ch)) return null;
+    const members = this.members(ch);
+    return members.includes(user.id) ? {id: ch, recipients: members} : null;
   }
 
-  // Сообщение личного чата получают только двое.
-  deliver(ch, msg, except) {
-    if (msg.message?.image) {
-      for (const ws of this.sockets()) {
-        if (ws !== except && (!ch.dm || ch.dm.includes(ws.deserializeAttachment().user.id)))
-          this.send(ws, { ...msg, message: this.attachment(ws, msg.message) });
-      }
-      return;
-    }
-    if (!ch.dm) return this.broadcast(msg, except);
-    const s = JSON.stringify(msg);
+  members(room) {
+    return this.sql.exec("SELECT uid FROM participants WHERE room=?",room).toArray().map(r=>r.uid);
+  }
+
+  groupsFor(uid) {
+    return this.sql.exec("SELECT g.id, g.title AS name, COALESCE((SELECT MAX(ts) FROM messages WHERE channel=g.id),g.created) AS ts FROM chat_groups g JOIN participants p ON p.room=g.id WHERE p.uid=? ORDER BY ts DESC",uid)
+      .toArray().map(row=>({...row,kind:"group",members:this.members(row.id)}));
+  }
+
+  refreshGroups(ids, creator, opened) {
+    for (const id of ids) this.sendTo(id,()=>({t:"groups",groups:this.groupsFor(id),open:id===creator?opened:null}));
+    this.broadcastUsers();
+    this.broadcastPresence();
+  }
+
+  createGroup(user,m) {
+    const title = String(m.name || "").replace(/\s+/g," ").trim();
+    if (!title || title.length>48 || !Array.isArray(m.members) || m.members.length>15)
+      throw Error("Укажи название и выбери до 15 друзей");
+    const peers = [...new Set(m.members)];
+    if (peers.length<2 || peers.some(id=>typeof id!=="string" || id===user.id || !this.isFriend(user.id,id) ||
+      !this.sql.exec("SELECT key_hash FROM users WHERE id=?",id).toArray().some(r=>this.keys.has(r.key_hash))))
+      throw Error("Выбери от 2 до 15 действующих друзей");
+    const ids=[user.id,...peers], room="g:"+randomToken(20);
+    this.ctx.storage.transactionSync(()=>{
+      this.sql.exec("INSERT INTO chat_groups VALUES (?,?,?)",room,title,Date.now());
+      for (const id of ids) this.sql.exec("INSERT INTO participants VALUES (?,?)",room,id);
+    });
+    this.refreshGroups(ids,user.id,room);
+  }
+
+  leaveGroup(user,room) {
+    if (typeof room !== "string" || !room.startsWith("g:")) return;
+    const ids=this.members(room);
+    if (!ids.includes(user.id)) return;
+    this.sql.exec("DELETE FROM participants WHERE room=? AND uid=?",room,user.id);
+    this.endCalls(room);
+    this.refreshGroups(ids);
+  }
+
+  endCalls(room) {
     for (const ws of this.sockets()) {
-      if (ws !== except && ch.dm.includes(ws.deserializeAttachment().user.id)) { try { ws.send(s); } catch {} }
+      const a=ws.deserializeAttachment();
+      if (a.room!==room && a.scope!==room) continue;
+      ws.serializeAttachment({...a,room:null,scope:null,session:null,tracks:[]});
+      this.send(ws,{t:"call_ended",room});
+    }
+  }
+
+  deliver(ch,msg,except) {
+    for (const ws of this.sockets()) {
+      const a=ws.deserializeAttachment();
+      if(ws===except || !ch.recipients.includes(a.user.id) || (ch.id.startsWith("g:") && !a.groups)) continue;
+      this.send(ws,msg.message?.image ? {...msg,message:this.attachment(ws,msg.message)} : msg);
     }
   }
 
@@ -312,11 +361,12 @@ export class Hub extends DurableObject {
     return !!this.sql.exec("SELECT 1 FROM friends WHERE ok = 1 AND ((a = ? AND b = ?) OR (a = ? AND b = ?))", x, y, y, x).toArray()[0];
   }
 
-  // Каждый видит всех с ником (чтобы подписывать сообщения в общих каналах),
+  // Имена видны только контактам и участникам общих групп, поиск по точному нику.
   // но «в сети/не в сети», статус и личку — только у друзей. rel показывает дружбу.
   usersList(viewer) {
     const rel = viewer ? this.relations(viewer) : new Map();
     return this.sql.exec("SELECT id, COALESCE(display, name) AS name, handle, color, owner, last_seen, key_hash FROM users WHERE handle IS NOT NULL OR id = ? ORDER BY created", viewer || "").toArray()
+      .filter(u=>u.id===viewer || rel.has(u.id) || this.sql.exec("SELECT 1 FROM participants p JOIN participants q ON p.room=q.room WHERE p.uid=? AND q.uid=? LIMIT 1",viewer,u.id).toArray().length)
       .map(({ key_hash, last_seen, ...u }) => {
         const r = u.id === viewer ? "me" : rel.get(u.id) || null;
         return { ...u, owner: !!u.owner, rel: r, last_seen: r === "friend" || r === "me" ? last_seen : null,
@@ -333,9 +383,14 @@ export class Hub extends DurableObject {
     const rel = this.relations(viewer);
     const out = {};
     for (let [id, p] of Object.entries(all)) {
-      if (!all[viewer]?.room || all[viewer].room !== p.room) p = { ...p, session: null, tracks: [] };
-      if (id === viewer || rel.get(id) === "friend") out[id] = p;
-      else if (p.room) out[id] = { ...p, status: "", hidden: true };
+      const friend=id===viewer || rel.get(id)==="friend";
+      const visible=p.room && this.canUse({id:viewer},p.room);
+      if(!visible) {
+        if(friend) out[id]={room:null,session:null,tracks:[],status:p.status};
+        continue;
+      }
+      out[id]={...p,status:friend?p.status:""};
+      if(all[viewer]?.room!==p.room) {out[id].session=null; out[id].tracks=[];}
     }
     return out;
   }
@@ -349,9 +404,7 @@ export class Hub extends DurableObject {
     for (const ws of this.sockets()) if (ws.deserializeAttachment().user.id === userId) this.send(ws, build());
   }
 
-  channelsList() {
-    return this.sql.exec("SELECT id, kind, name FROM channels ORDER BY kind, pos").toArray();
-  }
+
 
   // Кто в сети, во что играет, в какой голосовой комнате и с какими дорожками.
   presence() {
@@ -377,24 +430,29 @@ export class Hub extends DurableObject {
       const user = await this.userByKey(m.key);
       if (!user) { this.send(ws, { t: "error", fatal: true, error: "ключ не подходит" }); return ws.close(4003, "bad key"); }
       user.owner = !!user.owner;
-      ws.serializeAttachment({ user, loginHash: await sha256(m.key), privateMedia: m.privateMedia === true, room: null, session: null, tracks: [], status: "" });
+      ws.serializeAttachment({ user, groups:m.groups===true, loginHash: await sha256(m.key), privateMedia: m.privateMedia === true, room: null, session: null, tracks: [], status: "" });
       this.sql.exec("UPDATE users SET last_seen = ? WHERE id = ?", Date.now(), user.id);
-      this.send(ws, { t: "ready", me: user, users: this.usersList(user.id), channels: this.channelsList(),
+      this.send(ws, { t: "ready", me: user, users: this.usersList(user.id), channels: [], privateChats:true, groups:m.groups===true ? this.groupsFor(user.id) : [],
         presence: this.presenceFor(user.id), dms: this.myDms(user.id).filter((d) => this.isFriend(user.id, d.channel.split(":").find((x) => x !== "dm" && x !== user.id))), realtime: !!this.env.REALTIME_APP_SECRET && this.env.REALTIME_APP_ID !== "CHANGE-ME" });
       this.broadcastPresence(ws);
       if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + 60_000);
       return;
     }
-    const user = a.user;
+    let user = a.user;
     try {
       const keys = await this.keyFile();
+      Object.assign(a,ws.deserializeAttachment());
+      if(!a.user)return;
+      user=a.user;
       const entry = a.loginHash ? keys.get(a.loginHash) : [...keys].find(([h,k]) => !k.original_hash && h.slice(0,12) === user.id)?.[1];
-      if (!entry) return ws.close(4003, "revoked");
+      if (!entry) { ws.serializeAttachment({user:null}); return ws.close(4003, "revoked"); }
       user.owner = !!entry.admin;
       if (m.t === "ping") return this.send(ws, { t: "pong" });
       if (m.t === "profile") return this.profile(ws, a, m);
       if (!user.handle) return; // сначала имя и @ник
       switch (m.t) {
+        case "create_group": if(a.groups) this.createGroup(user,m); return;
+        case "leave_group": if(a.groups) this.leaveGroup(user,m.channel); return;
         case "find": {
           const h = String(m.handle || "").trim().replace(/^@/, "").toLowerCase();
           const u = this.sql.exec("SELECT id, COALESCE(display, name) AS name, handle, color FROM users WHERE handle = ?", h).toArray()[0];
@@ -413,19 +471,19 @@ export class Hub extends DurableObject {
           const q = String(m.q || "").trim().slice(0, 64);
           if (!q) return;
           const rows = this.sql.exec(
-            "SELECT id, channel, user_id, text, image, ts FROM messages WHERE text LIKE ? ESCAPE '\\' AND (channel NOT LIKE 'dm:%' OR instr(channel, ?) > 0) ORDER BY id DESC LIMIT 50",
-            "%" + q.replace(/[\\%_]/g, (c) => "\\" + c) + "%", user.id).toArray();
+            "SELECT id, channel, user_id, text, image, ts FROM messages WHERE text LIKE ? ESCAPE '\\' AND ((channel LIKE 'dm:%' AND instr(channel, ?) > 0 AND EXISTS (SELECT 1 FROM friends WHERE ok=1 AND channel = 'dm:' || min(a,b) || ':' || max(a,b))) OR channel IN (SELECT room FROM participants WHERE uid=?)) ORDER BY id DESC LIMIT 50",
+            "%" + q.replace(/[\\%_]/g, (c) => "\\" + c) + "%", user.id,user.id).toArray();
           return this.send(ws, { t: "search", q, messages: rows.filter(row => this.canUse(user, row.channel)).map(row => this.attachment(ws, row)) });
         }
         case "send": {
-          const ch = this.canUse(user, m.channel);
+          let ch = this.canUse(user, m.channel);
           if (!ch) return;
           const text = String(m.text || "").slice(0, 4000);
           const image = typeof m.image === "string" && /^\/media\/[A-Za-z0-9]{24}\.(png|jpg|webp|gif)$/.test(m.image) ? m.image : null;
           if (!text.trim() && !image) return;
           if (image) {
             const meta = await this.env.MEDIA.head(image.slice(7));
-            if (meta?.customMetadata?.by !== user.id || !this.canUse(user, ch.id)) return;
+            if (meta?.customMetadata?.by !== user.id || !(ch=this.canUse(user, ch.id))) return;
           }
           const ts = Date.now();
           const id = this.sql.exec("INSERT INTO messages (channel, user_id, text, image, ts) VALUES (?, ?, ?, ?, ?) RETURNING id",
@@ -436,8 +494,7 @@ export class Hub extends DurableObject {
           const row = this.sql.exec("SELECT user_id, channel FROM messages WHERE id = ?", Number(m.id)).toArray()[0];
           if (!row) return;
           const ch = this.canUse(user, row.channel);
-          // Чужое в общих каналах может удалить админ; в личном чате каждый удаляет только своё.
-          if (!ch || (row.user_id !== user.id && (!user.owner || ch.dm))) return;
+          if (!ch || row.user_id !== user.id) return;
           this.sql.exec("DELETE FROM messages WHERE id = ?", Number(m.id));
           return this.deliver(ch, { t: "msg_deleted", id: Number(m.id) });
         }
@@ -452,12 +509,12 @@ export class Hub extends DurableObject {
         case "voice": {
           // Состояние голоса: комната, сессия SFU, опубликованные дорожки, микрофон, экран.
           const room = m.room ? String(m.room) : null;
-          if (room && !this.sql.exec("SELECT id FROM channels WHERE id = ? AND kind = 'voice'", room).toArray()[0]) return;
+          if (room && (!this.canUse(user,room) || a.scope!==room)) return this.send(ws,{t:"call_ended",room});
           if (room && (!a.session || m.session !== a.session)) {
             return this.send(ws, { t: "error", error: "сессия голоса не совпадает" });
           }
           if (room && a.room && room !== a.room) return;
-          if (!room) a.session = null;
+          if (!room) {a.session = null; a.scope=null;}
           a.room = room;
           a.tracks = room && Array.isArray(m.tracks)
             ? m.tracks.slice(0, 6).map((t) => ({ name: String(t.name).slice(0, 64), kind: t.kind === "video" ? "video" : "audio", role: String(t.role || "mic").slice(0, 12) }))
@@ -468,22 +525,6 @@ export class Hub extends DurableObject {
         }
         case "rtc":
           return this.send(ws, { t: "rtc", id: m.id, ...(await this.rtc(ws, a, m)) });
-        case "add_channel": {
-          if (!user.owner) return;
-          const kind = m.kind === "voice" ? "voice" : "text";
-          const name = String(m.name || "").trim().slice(0, 32);
-          if (!name) return;
-          const pos = this.sql.exec("SELECT COALESCE(MAX(pos), -1) + 1 AS p FROM channels WHERE kind = ?", kind).one().p;
-          this.sql.exec("INSERT INTO channels VALUES (?, ?, ?, ?)", (kind === "voice" ? "v" : "t") + randomToken(6), kind, name, pos);
-          return this.broadcast({ t: "channels", channels: this.channelsList() });
-        }
-        case "remove_channel": {
-          if (!user.owner) return;
-          if (this.sql.exec("SELECT COUNT(*) AS n FROM channels").one().n <= 2) return;
-          this.sql.exec("DELETE FROM channels WHERE id = ?", String(m.id));
-          this.sql.exec("DELETE FROM messages WHERE channel = ?", String(m.id));
-          return this.broadcast({ t: "channels", channels: this.channelsList() });
-        }
       }
     } catch (e) {
       this.send(ws, { t: "error", error: String(e?.message || e) });
@@ -523,6 +564,7 @@ export class Hub extends DurableObject {
     } else if (action === "remove") {
       if (!row) return;
       this.sql.exec("DELETE FROM friends WHERE a = ? AND b = ?", row.a, row.b);
+      if(row.ok) this.endCalls("dm:"+[user.id,other].sort().join(":"));
     } else return;
     const all = this.presence();
     for (const id of [user.id, other]) {
@@ -547,11 +589,15 @@ export class Hub extends DurableObject {
       return { body: data };
     };
     if (m.op === "session") {
+      if (typeof m.room!=="string" || !this.canUse(a.user,m.room) || a.room) return {error:"Нет доступа к звонку"};
       const res = await call("POST", "/sessions/new");
+      const current=ws.deserializeAttachment();
+      if(!current?.user || current.user.id!==a.user.id || !this.canUse(a.user,m.room)) return {error:"Звонок завершён"};
+      a={...current,scope:m.room};
       if (res.body) { a.room = null; a.tracks = []; a.session = res.body.sessionId; ws.serializeAttachment(a); }
       return res;
     }
-    if (!a.session) return { error: "нет сессии" };
+    if (!a.session || !a.scope || !this.canUse(a.user,a.scope)) return { error: "нет сессии" };
     const s = `/sessions/${a.session}`;
     const body = m.body || {};
     switch (m.op) {
@@ -559,7 +605,7 @@ export class Hub extends DurableObject {
         if (!Array.isArray(body.tracks) || body.tracks.some((t) => t.location !== "local")) return { error: "плохой запрос" };
         return call("POST", `${s}/tracks/new`, { sessionDescription: body.sessionDescription, tracks: body.tracks });
       case "pull": { // чужие дорожки: только из сессий тех, кто сейчас в голосе
-        const live = Object.values(this.presence()).filter(p => a.room && p.room === a.room && p.session && p.session !== a.session);
+        const live = Object.values(this.presence()).filter(p => a.room && a.room===a.scope && p.room === a.room && p.session && p.session !== a.session);
         if (!Array.isArray(body.tracks) || body.tracks.some((t) => t.location !== "remote" || !live.some(p => p.session === t.sessionId && p.tracks.some(tr => tr.name === t.trackName)))) return { error: "дорожка недоступна" };
         return call("POST", `${s}/tracks/new`, { tracks: body.tracks });
       }

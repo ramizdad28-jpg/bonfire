@@ -26,7 +26,7 @@
     <form id="loginForm" class="card">
       <h1>Добро пожаловать к костру</h1>
       <p class="muted">Сюда пускают только своих. Вставь личный ключ, который тебе выдали (начинается с bf-). Имя уже привязано к ключу.</p>
-      <label>Ключ<input id="loginKey" required autocomplete="off" spellcheck="false" placeholder="bf-…"></label>
+      <label>Ключ<input type="password" id="loginKey" required autocomplete="off" spellcheck="false" placeholder="bf-…"></label>
       <button class="primary" type="submit">Войти</button>
       <p class="muted tiny">Ключ личный: не пересылай его другим. Если он попадёт к чужим, попроси новый, старый отзовут.</p>
       <p class="error" id="loginError"></p>
@@ -37,7 +37,7 @@
   <section id="setup" class="login hidden">
     <form id="setupForm" class="card">
       <h1>Как тебя называть?</h1>
-      <p class="muted">Имя видят все в общих каналах. По @нику тебя найдут друзья и отправят заявку. Список друзей, кто в сети и личные чаты видят только друзья.</p>
+      <p class="muted">По точному @нику тебя найдут друзья. Имя увидят участники твоих бесед.</p>
       <label>Имя<input id="setupName" required maxlength="24" autocomplete="off" placeholder="Например: Рамиз"></label>
       <label>Ник<div class="handle"><span>@</span><input id="setupHandle" required maxlength="20" autocomplete="off" spellcheck="false" placeholder="ramiz"></div></label>
       <p class="muted tiny">Ник: 3–20 знаков, латиница, цифры, _ или точка. Поменять можно в настройках.</p>
@@ -49,16 +49,11 @@
   <!-- главное окно -->
   <main id="main" class="main hidden">
     <nav class="rooms">
-      <div class="section">ГОЛОСОВЫЕ КОМНАТЫ</div>
-      <div id="voiceList"></div>
-      <div class="section">ТЕКСТОВЫЕ</div>
-      <div id="textList"></div>
-      <div class="section" id="dmTitle">ЛИЧНЫЕ</div>
-      <div id="dmList"></div>
-      <div id="ownerTools" class="owner hidden">
-        <button class="ghost small" id="addText">+ текстовый канал</button>
-        <button class="ghost small" id="addVoice">+ голосовая комната</button>
-      </div>
+      <button class="chan action" id="newChat"><svg viewBox="0 0 24 24"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M10 14l1-4L19 2l3 3-8 8z"/></svg>Новый чат</button>
+      <button class="chan action" id="newGroup"><svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="4"/><path d="M1 21v-2a7 5 0 0 1 14 0v2m4-15v8m-4-4h8"/></svg>Создать группу</button>
+      <button class="chan action" id="friendsBtn"><svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="4"/><path d="M1 21v-2a7 5 0 0 1 14 0v2M15 4a4 4 0 0 1 0 8m2 3q5 1 5 6"/></svg>Друзья<span id="pending" class="badge hidden"></span></button>
+      <div class="section" id="groupTitle">Группы</div><div id="groupList"></div>
+      <div class="section" id="dmTitle">Личные чаты</div><div id="dmList"></div>
       <div class="spacer"></div>
       <div id="voiceStatus" class="voice-status hidden">
         <div class="ok"><span class="dot"></span><span id="voiceState">Голос подключён</span></div>
@@ -87,10 +82,10 @@
       <div class="chat-head">
         <span class="hash" id="chanHash">#</span><span class="title" id="chanName"></span>
         <span class="spacer"></span>
-        <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <input id="searchInput" placeholder="Поиск по истории" aria-label="Поиск по истории"></label>
+        <button class="pill hidden" id="details"></button><label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="searchInput" placeholder="Поиск по истории" aria-label="Поиск по истории"></label><button class="pill hidden" id="call"></button>
       </div>
-      <div class="stage hidden" id="stage">
+      <div id="live" class="hidden"></div><div class="stage hidden" id="stage">
         <div class="stage-bar"><span id="stageTitle"></span><span class="spacer"></span>
           <button class="pill" id="stageFull">На весь экран</button><button class="pill" id="stageClose">Закрыть</button></div>
         <video id="stageVideo" autoplay playsinline></video>
@@ -100,12 +95,12 @@
       <form class="composer" id="composer">
         <button type="button" class="icon" id="attachBtn" aria-label="Прикрепить картинку"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
         <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
-        <input id="msgInput" autocomplete="off" placeholder="Написать… (картинку можно просто вставить)" aria-label="Сообщение">
-        <button type="submit" class="icon accent" aria-label="Отправить"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+        <input id="msgInput" maxlength="4000" autocomplete="off" placeholder="Написать… (картинку можно просто вставить)" aria-label="Сообщение">
+        <button type="submit" class="icon accent" aria-label="Отправить"><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
       </form>
     </section>
 
-    <aside class="people">
+    <aside class="people hidden" id="friends"><div class="drawer-head">Друзья<button class="icon" id="hideFriends" aria-label="Закрыть">✕</button></div>
       <form id="addFriend" class="add-friend"><span>@</span><input id="addFriendInput" maxlength="21" autocomplete="off" spellcheck="false" placeholder="ник друга"><button class="pill" type="submit">Найти</button></form>
       <div id="foundBox"></div>
       <div class="section hidden" id="reqTitle">ЗАЯВКИ</div>
