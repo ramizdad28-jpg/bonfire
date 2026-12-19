@@ -293,7 +293,8 @@ $("setupForm").onsubmit = (e) => {
 function showSetup() {
   $("main").classList.add("hidden");
   $("setup").classList.remove("hidden");
-  $("setupName").value = S.me?.name || "";
+  // A new profile starts blank. The key label is private.
+  $("setupName").value = "";
   $("setupName").focus();
 }
 
@@ -1208,7 +1209,7 @@ async function openSettings() {
   } }), text);
   const pName = el("input", { value: S.me.name, maxlength: 24 });
   const pHandle = el("input", { value: S.me.handle || "", maxlength: 20, spellcheck: "false" });
-  const status = el("input", { value: prefs.status, maxlength: 60, placeholder: "Например: Fallen of the Wild" });
+  const status = el("input", { value: prefs.status, maxlength: 60, placeholder: "Например, «Слушаю музыку»" });
   status.onchange = () => { prefs.status = status.value.trim(); savePrefs(); send({ t: "status", status: prefs.status }); };
   const quality = el("select", { onchange: (e) => { prefs.quality = e.target.value; savePrefs(); } },
     el("option", { value: "detail", selected: prefs.quality === "detail" }, "Чёткость (1080p, 30 к/с), для текста и карт"),
@@ -1238,7 +1239,7 @@ async function openSettings() {
   ];
   if (S.me.owner) {
     kids.push(el("h2", {}, "Позвать друга"), el("div", { class: "row" },
-      el("span", { class: "muted small" }, "Хочешь позвать друга? В FOTW Publish выбери 8 → 1 и отправь ему ключ в личку.")));
+      el("span", { class: "muted small" }, "Отправь другу отдельный ключ в личку. Свой ключ оставь себе.")));
   }
   kids.push(el("div", { class: "row" },
     el("button", { class: "pill danger", onclick: () => {

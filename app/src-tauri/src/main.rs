@@ -89,6 +89,7 @@ fn open_url(url: String) -> Result<(), String> {
 #[derive(Serialize, Clone)]
 struct Release {
     version: String,
+    #[serde(skip_serializing)]
     url: String,
 }
 
@@ -114,10 +115,10 @@ async fn latest() -> Result<Release, String> {
         .send()
         .await
         .and_then(|r| r.error_for_status())
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.without_url().to_string())?
         .json()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
     let version = r["tag_name"].as_str().ok_or("нет версии")?.trim_start_matches('v').to_string();
     let url = r["assets"]
         .as_array()
@@ -148,10 +149,10 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
         .send()
         .await
         .and_then(|r| r.error_for_status())
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.without_url().to_string())?
         .bytes()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
     if data.len() < 1_000_000 || &data[..2] != b"MZ" {
         return Err("установщик пришёл повреждённым, попробуй ещё раз".into());
     }
@@ -201,7 +202,7 @@ fn check_signature(key: &str, version: &str, body: &[u8], signature: &str) -> Re
     let mut message = format!("Bonfire-Setup.exe\n{version}\n").into_bytes();
     message.extend_from_slice(body);
     VerifyingKey::from_bytes(&pk).map_err(|_| "public key")?.verify_strict(&message, &sig)
-        .map_err(|_| "Неверная подпись Bonfire. Установка отменена.".into())
+        .map_err(|_| "Неверная подпись Zareg. Установка отменена.".into())
 }
 
 #[cfg(test)]
