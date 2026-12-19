@@ -4,6 +4,42 @@
 
 const ICE = [{ urls: "stun:stun.cloudflare.com:3478" }];
 
+// WebView2 can recycle an audio extension ID for video after a remote offer.
+// Keep negotiated mappings first, then allocate unused IDs for new extensions.
+// Voice uses one max-bundle transport. Do not edit remote descriptions or answers.
+export function bundledOffer(offer, previous) {
+  const pattern = /^a=extmap:(\d+)(\/\w+)?[ \t]+((?:urn:ietf:params:rtp-hdrext:encrypt[ \t]+)?\S+)/gm;
+  const byId = new Map(), byUri = new Map();
+  function reserve(id, uri) {
+    if (!byId.has(id) && !byUri.has(uri)) {
+      byId.set(id, uri);
+      byUri.set(uri, id);
+    }
+  }
+  const lines = [...offer.sdp.matchAll(pattern)];
+  const active = new Set(lines.map(m => m[3]));
+  for (const [, id, , uri] of (previous?.sdp || "").matchAll(pattern)) {
+    if (active.has(uri)) reserve(Number(id), uri);
+  }
+  for (const [, id, , uri] of lines) reserve(Number(id), uri);
+  const max = /^a=extmap-allow-mixed$/m.test(offer.sdp) ? 255 : 14;
+  const sdp = offer.sdp.replace(pattern, (line, id, direction, uri) => {
+    if (!byUri.has(uri)) {
+      let next = 1;
+      while (next <= max && (next === 15 || byId.has(next))) next++;
+      if (next > max) throw new Error("Не хватает номеров расширений WebRTC");
+      reserve(next, uri);
+    }
+    return line.replace(/^a=extmap:\d+/, "a=extmap:" + byUri.get(uri));
+  });
+  return sdp === offer.sdp ? offer : { type: offer.type, sdp };
+}
+
+async function localOffer(pc) {
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(bundledOffer(offer, pc.currentLocalDescription));
+}
+
 export class Voice {
   constructor({ rtc, me, onRemote, onSpeaking, onLevel, onConn }) {
     this.rtc = rtc; // (op, body) => Promise<body>, бросает Error с текстом
@@ -181,8 +217,7 @@ export class Voice {
       const tr = pc.addTransceiver(this.mic.track, { direction: "sendonly" });
       this.micSender = tr.sender;
       await this.limitBitrate(tr.sender, 64000);
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
+      await localOffer(pc);
       const res = await this.rtc("push", {
         sessionDescription: { type: "offer", sdp: pc.localDescription.sdp },
         tracks: [{ location: "local", mid: tr.mid, trackName: `${this.me}-mic` }],
@@ -318,8 +353,7 @@ export class Voice {
   async closeMids(mids) {
     const trs = this.pc.getTransceivers().filter((t) => mids.includes(t.mid));
     trs.forEach((t) => { try { t.stop(); } catch {} });
-    const offer = await this.pc.createOffer();
-    await this.pc.setLocalDescription(offer);
+    await localOffer(this.pc);
     const res = await this.rtc("close", {
       tracks: mids.map((mid) => ({ mid })),
       sessionDescription: { type: "offer", sdp: this.pc.localDescription.sdp },
@@ -344,29 +378,42 @@ export class Voice {
   // ---------- экран ----------
 
   async startScreen(quality) {
+    const pc = this.pc;
     const fps = quality === "smooth" ? 60 : 30;
     const stream = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: { ideal: fps, max: fps }, height: { ideal: 1080, max: 1080 } },
       audio: true,
     });
+    const added = [];
     return this.queue(async () => {
-      if (!this.pc) { stream.getTracks().forEach((t) => t.stop()); throw new Error("сначала зайди в звонок"); }
-      const v = stream.getVideoTracks()[0];
-      const a = stream.getAudioTracks()[0];
-      v.contentHint = quality === "smooth" ? "motion" : "detail";
-      const tv = this.pc.addTransceiver(v, { direction: "sendonly" });
-      await this.limitBitrate(tv.sender, quality === "smooth" ? 6000000 : 3500000);
-      const ta = a ? this.pc.addTransceiver(a, { direction: "sendonly" }) : null;
-      const offer = await this.pc.createOffer();
-      await this.pc.setLocalDescription(offer);
-      const tracks = [{ location: "local", mid: tv.mid, trackName: `${this.me}-screen` }];
-      if (ta) tracks.push({ location: "local", mid: ta.mid, trackName: `${this.me}-screenaudio` });
-      const res = await this.rtc("push", { sessionDescription: { type: "offer", sdp: this.pc.localDescription.sdp }, tracks });
-      await this.pc.setRemoteDescription(res.sessionDescription);
-      this.screen = { stream, video: tv, audio: ta };
-      v.onended = () => this.stopScreen().catch(()=>{}).finally(() => this.onScreenEnded?.());
-      return stream;
-    }).catch(err=>{stream.getTracks().forEach(t=>t.stop());throw err;});
+      try {
+        if (!pc || this.pc !== pc) throw new Error("сначала зайди в звонок");
+        if (this.screen) throw new Error("экран уже показывается");
+        const v = stream.getVideoTracks()[0];
+        const a = stream.getAudioTracks()[0];
+        v.contentHint = quality === "smooth" ? "motion" : "detail";
+        const tv = pc.addTransceiver(v, { direction: "sendonly" });
+        added.push(tv);
+        await this.limitBitrate(tv.sender, quality === "smooth" ? 6000000 : 3500000);
+        const ta = a ? pc.addTransceiver(a, { direction: "sendonly" }) : null;
+        if (ta) added.push(ta);
+        await localOffer(pc);
+        const tracks = [{ location: "local", mid: tv.mid, trackName: `${this.me}-screen` }];
+        if (ta) tracks.push({ location: "local", mid: ta.mid, trackName: `${this.me}-screenaudio` });
+        const res = await this.rtc("push", { sessionDescription: { type: "offer", sdp: pc.localDescription.sdp }, tracks });
+        await pc.setRemoteDescription(res.sessionDescription);
+        this.screen = { stream, video: tv, audio: ta };
+        v.onended = () => this.stopScreen().catch(()=>{}).finally(() => this.onScreenEnded?.());
+        return stream;
+      } catch (err) {
+        stream.getTracks().forEach(t => t.stop());
+        if (added.length && pc.signalingState === "have-local-offer") {
+          await pc.setLocalDescription({type:"rollback"}).catch(() => {});
+        }
+        for (const tr of added) { try { tr.stop(); } catch {} }
+        throw err;
+      }
+    });
   }
 
   stopScreen() {
