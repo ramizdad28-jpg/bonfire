@@ -54,6 +54,30 @@ fn key_down(_vk: u32) -> bool {
 }
 
 /// Адрес сервера Bonfire, вшитый при сборке (server.txt).
+// A fresh HTTP/1.1 connection per response avoids reusing a stalled stream.
+// No caller-controlled URLs, redirects or error bodies containing credentials.
+#[tauri::command]
+async fn relay(token: String, payload: String) -> Result<String, String> {
+    if token.len()>256 || payload.len()>100_000 { return Err("size".into()); }
+    let poll = payload == r#"{"op":"poll"}"#;
+    let client = reqwest::Client::builder()
+        .http1_only().pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(8))
+        .timeout(std::time::Duration::from_secs(if poll {32} else {14}))
+        .build().map_err(|_| "client")?;
+    let mut res = client.post(format!("{}/api/relay",server()))
+        .bearer_auth(token).header("Content-Type","application/json")
+        .header("Connection","close").body(payload).send().await.map_err(|_| "network")?;
+    if !res.status().is_success() {return Err(res.status().as_u16().to_string());}
+    let mut bytes=Vec::new();
+    while let Some(chunk)=res.chunk().await.map_err(|_|"network")? {
+        if bytes.len()+chunk.len()>12288 {return Err("size".into());}
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_|"encoding".into())
+}
+
 #[tauri::command]
 fn server() -> &'static str {
     include_str!("../server.txt").trim()
@@ -235,7 +259,7 @@ fn main() {
             ptt_thread(app.handle().clone(), vk);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![microphone::reset_microphone_permission, protect_login, restore_login, set_ptt, server, version, open_url, check_update, install_update])
+        .invoke_handler(tauri::generate_handler![microphone::reset_microphone_permission, protect_login, restore_login, relay, set_ptt, server, version, open_url, check_update, install_update])
         .run(tauri::generate_context!())
         .expect("не удалось запустить Zareg");
 }

@@ -201,23 +201,39 @@ export class Voice {
 
   // ---------- звонок ----------
 
-  async join() {
+  async join(relayOnly=false) {
     return this.queue(async () => {
       this.stopTest();
       this.audioCtx();
       this.mic = await this.openMic();
       this.watchMic(this.mic.probe);
       this.applyGate();
-      const pc = new RTCPeerConnection({ iceServers: ICE, bundlePolicy: "max-bundle" });
+      const s = await this.rtc("session",{turn:true});
+      if(!this.mic)throw new Error("Звонок завершён");
+      const servers=Array.isArray(s.iceServers)?s.iceServers:[];
+      this.turnReady=servers.length>0;
+      const pc = new RTCPeerConnection({ iceServers: [...ICE,...servers],
+        iceTransportPolicy:relayOnly&&this.turnReady?"relay":"all", bundlePolicy: "max-bundle" });
       this.pc = pc;
       pc.ontrack = (e) => this.gotTrack(e);
       pc.onconnectionstatechange = () => this.onConn(pc.connectionState);
-      const s = await this.rtc("session");
+
       this.session = s.sessionId;
       const tr = pc.addTransceiver(this.mic.track, { direction: "sendonly" });
       this.micSender = tr.sender;
       await this.limitBitrate(tr.sender, 64000);
       await localOffer(pc);
+      // The SFU has no separate trickle endpoint. Give relay-only retries
+      // time to gather TLS candidates before submitting the first offer.
+      if(relayOnly && this.turnReady && pc.iceGatheringState!=="complete"){
+        await new Promise(resolve=>{
+          const done=()=>{clearTimeout(timer);pc.removeEventListener("icegatheringstatechange",check);resolve();};
+          const check=()=>{if(pc.iceGatheringState==="complete")done();};
+          const timer=setTimeout(done,2800);
+          pc.addEventListener("icegatheringstatechange",check);
+          check();
+        });
+      }
       const res = await this.rtc("push", {
         sessionDescription: { type: "offer", sdp: pc.localDescription.sdp },
         tracks: [{ location: "local", mid: tr.mid, trackName: `${this.me}-mic` }],
@@ -458,7 +474,11 @@ export class Voice {
     try {
       const stats = await this.pc.getStats();
       for (const r of stats.values()) {
-        if (r.type === "candidate-pair" && r.nominated && r.currentRoundTripTime != null) return Math.round(r.currentRoundTripTime * 1000);
+        if (r.type === "candidate-pair" && r.nominated && r.currentRoundTripTime != null) {
+            const c=stats.get(r.localCandidateId);
+            this.route=c?.candidateType==="relay"?"TURN · "+(c.relayProtocol||"").toUpperCase():"Прямой";
+            return Math.round(r.currentRoundTripTime * 1000);
+          }
       }
     } catch {}
     return null;

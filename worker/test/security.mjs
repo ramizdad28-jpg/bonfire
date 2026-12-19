@@ -134,3 +134,61 @@ test("Closed conversations, search, attachments, membership and voice", async t=
   await post(0,{t:"send",channel:room,text:"after"});
   assert.equal(last(2,"msg").message.text,payload.text);
 });
+import { Relay } from "../../app/ui/relay.js";
+
+test("HTTPS relay: authenticated long poll, fragmentation, revocation and cleanup",async()=>{
+  const {hub,sql,a,keys}=await fixture();
+  hub.ctx.storage.getAlarm=async()=>123;
+  sql.exec("UPDATE users SET handle=? WHERE id=?","u"+a.id,a.id);
+  const post=async(token,body)=>hub.fetch(new Request("https://example.invalid/api/relay",{
+    method:"POST",headers:{authorization:"Bearer "+token},body:JSON.stringify(body)
+  }));
+  assert.equal((await post("unknown",{op:"poll"})).status,410);
+  assert.equal((await post("bad",{op:"open"})).status,401);
+  let count=0,max=0;
+  const invoke=async(cmd,{token,payload})=>{
+    const r=await post(token,JSON.parse(payload));
+    if(!r.ok)throw String(r.status);
+    const data=await r.text();
+    max=Math.max(max,Buffer.byteLength(data));count++;
+    return data;
+  };
+  const msg="Привет 👋".repeat(4500);
+  const client=new Relay(invoke,"test");
+  const done=new Promise((resolve,reject)=>{
+    client.onopen=()=>client.send(JSON.stringify({t:"hello",key:one}));
+    client.onclose=({code})=>code===4003?resolve():reject(Error(String(code)));
+    client.onmessage=({data})=>{
+      const m=JSON.parse(data);
+      if(m.t==="ready"){
+        assert.equal(m.me.id,a.id);
+        hub.send([...hub.polls.values()][0],{t:"sample",msg});
+      }else if(m.t==="sample"){
+        assert.equal(m.msg,msg);
+        client.send(JSON.stringify({t:"history",channel:"dm:not:mine"}));
+        hub.send([...hub.polls.values()][0],{t:"revoke"});
+      }else if(m.t==="revoke"){
+        keys[id(one)].revoked=true;hub.keysAt=0;
+      }else if(m.t==="history")reject(Error("private history leaked"));
+    };
+  });
+  await done;
+  assert.ok(count>=9&&max<=12288);
+  assert.equal(hub.polls.size,0);
+});
+
+test("TURN is optional, cached and limited to Cloudflare URLs",async()=>{
+  const {hub}=await fixture();
+  assert.deepEqual(await hub.turnFor("a"),[]);
+  hub.env.TURN_CONFIG=JSON.stringify({id:"test",secret:"test"});
+  const original=globalThis.fetch;
+  let calls=0;
+  try {
+    globalThis.fetch=async()=>{calls++;return Response.json({iceServers:[{urls:["turns:turn.cloudflare.com:443?transport=tcp","turn:other.invalid:80"],username:"temporary",credential:"test"}]});};
+    const ice=await hub.turnFor("a");
+    assert.deepEqual(ice[0].urls,["turns:turn.cloudflare.com:443?transport=tcp"]);
+    await hub.turnFor("a");assert.equal(calls,1);
+    globalThis.fetch=async()=>{throw Error("offline");};
+    assert.deepEqual(await hub.turnFor("b"),[]);
+  }finally{globalThis.fetch=original;}
+});

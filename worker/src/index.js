@@ -55,7 +55,7 @@ export default {
       return env.HUB.get(env.HUB.idFromName("main")).fetch(request);
     }
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ app: "bonfire", version:"0.3.0", privateChats:true, ok: true, realtime: env.REALTIME_APP_ID !== "CHANGE-ME" && !!env.REALTIME_APP_SECRET });
+      return json({ app: "bonfire", version:"0.3.6",relay:1, privateChats:true, ok: true, realtime: env.REALTIME_APP_ID !== "CHANGE-ME" && !!env.REALTIME_APP_SECRET });
     }
     if (url.pathname.startsWith("/api/")) {
       const hub = env.HUB.get(env.HUB.idFromName("main"));
@@ -68,6 +68,8 @@ export default {
 export class Hub extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.polls = new Map();
+    this.turnCache = new Map();
     this.sql = ctx.storage.sql;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL,
@@ -97,6 +99,7 @@ export class Hub extends DurableObject {
     const url = new URL(request.url);
     try {
       if (url.pathname.startsWith("/media/") && request.method === "GET") return await this.media(request, url);
+      if (url.pathname === "/api/relay" && request.method === "POST") return await this.relay(request);
       if (url.pathname === "/api/ws") {
         if (request.headers.get("upgrade") !== "websocket") return json({ error: "нужен WebSocket" }, 426);
         const pair = new WebSocketPair();
@@ -170,7 +173,7 @@ export class Hub extends DurableObject {
     // Отозванных не удаляем: их старые сообщения остаются подписанными. В списке друзей их не видно.
     if (this.lastKeys && [...this.lastKeys.keys()].some((h) => !keys.has(h))) changed = true;
     this.lastKeys = keys;
-    if (changed && this.ctx.getWebSockets().length) this.broadcastUsers();
+    if (changed && this.sockets().length) this.broadcastUsers();
   }
 
   async userByKey(key) {
@@ -184,6 +187,7 @@ export class Hub extends DurableObject {
 
   // Раз в минуту, пока кто-то в сети: отключаем тех, чей ключ отозвали.
   async alarm() {
+    this.expirePolls();
     const sockets = this.sockets();
     if (!sockets.length) return;
     const keys = await this.keyFile(true);
@@ -336,7 +340,7 @@ export class Hub extends DurableObject {
   }
 
   sockets() {
-    return this.ctx.getWebSockets().filter((ws) => ws.deserializeAttachment()?.user);
+    return [...this.ctx.getWebSockets(), ...this.polls.values()].filter((ws) => ws.deserializeAttachment()?.user);
   }
 
   send(ws, msg) {
@@ -419,6 +423,96 @@ export class Hub extends DurableObject {
       }
     }
     return map;
+  }
+
+  expirePolls() {
+    for(const ws of this.polls.values())if(Date.now()-ws.last>65000)ws.close(1001);
+  }
+
+  // Ephemeral socket adapter. No durable queues or credentials.
+  async relay(request) {
+    const reply=(data,status=200)=>Response.json(data,{status,headers:{"cache-control":"no-store"}});
+    if(Number(request.headers.get("content-length"))>100000)return reply({},413);
+    const raw=await request.text();
+    if(raw.length>100000)return reply({},413);
+    let req;
+    try{req=JSON.parse(raw);}catch{return reply({},400);}
+    this.expirePolls();
+    if(req?.op==="open"){
+      const key=bearer(request);
+      if(!key||key.length>256)return reply({},401);
+      if(this.polls.size>=100)return reply({},503);
+      const sid=crypto.randomUUID()+crypto.randomUUID();
+      const ws={
+        last:Date.now(),data:{},queue:[],queued:0,
+        deserializeAttachment(){return structuredClone(this.data);},
+        serializeAttachment(a){this.data=structuredClone(a);},
+        send(text){
+          if(this.closed)return;
+          const bytes=new TextEncoder().encode(text);
+          if(this.queued+bytes.length>1500000||this.queue.length>500)return this.close(1013);
+          // Base64 plus framing fits in 12 KiB, even for Cyrillic and emoji.
+          for(let i=0;i<bytes.length;i+=9000){
+            const piece=bytes.subarray(i,i+9000);
+            this.queue.push({part:btoa(String.fromCharCode(...piece)),more:i+9000<bytes.length});
+          }
+          this.queued+=bytes.length;
+          this.wake?.();
+        },
+        close:code=>{
+          if(ws.closed)return;
+          ws.closed=code;this.polls.delete(sid);ws.wake?.();this.left(ws);
+        }
+      };
+      await this.webSocketMessage(ws,JSON.stringify({t:"hello",key,groups:true,privateMedia:true}));
+      if(!ws.data.user||ws.closed)return reply({},401);
+      for(const old of this.polls.values())if(old.data.user?.id===ws.data.user.id&&old.client===req.client)old.close(1001);
+      ws.client=String(req.client||"").slice(0,64);
+      this.polls.set(sid,ws);
+      return reply({sid});
+    }
+    const ws=this.polls.get(bearer(request));
+    if(!ws)return reply({},410);
+    if(req?.op==="close"){ws.close(1000);return reply({});}
+    ws.last=Date.now();
+    const keys=await this.keyFile();
+    if(!keys.has(ws.data.loginHash)){ws.close(4003);return reply({},401);}
+    if(req?.op==="send"&&typeof req.raw==="string"){
+      await this.webSocketMessage(ws,req.raw);
+      return reply({},ws.closed?410:200);
+    }
+    if(req?.op!=="poll"||ws.wake)return reply({},409);
+    if(!ws.queue.length)await new Promise(resolve=>{
+      const timer=setTimeout(()=>ws.wake?.(),21000);
+      ws.wake=()=>{clearTimeout(timer);ws.wake=null;resolve();};
+    });
+    if(ws.closed)return reply({},ws.closed===4003?401:410);
+    const packet=ws.queue.shift();
+    if(packet)ws.queued-=atob(packet.part).length;
+    return reply(packet||{});
+  }
+
+  async turnFor(uid) {
+    if(!this.env.TURN_CONFIG)return [];
+    const cached=this.turnCache.get(uid);
+    if(cached?.until>Date.now())return cached.servers;
+    this.turnCache.set(uid,{until:Date.now()+30000,servers:[]});
+    try{
+      const {id,secret}=JSON.parse(this.env.TURN_CONFIG);
+      const r=await fetch("https://rtc.live.cloudflare.com/v1/turn/keys/"+id+"/credentials/generate-ice-servers",{
+        method:"POST",headers:{Authorization:"Bearer "+secret,"Content-Type":"application/json"},
+        body:JSON.stringify({ttl:14400}),signal:AbortSignal.timeout(4500)
+      });
+      if(!r.ok)return [];
+      const data=await r.json();
+      const servers=[].concat(data.iceServers||[]).flatMap(s=>{
+        if(!s.username||!s.credential)return [];
+        const urls=[].concat(s.urls||[]).filter(u=>/^turns?:turn\.cloudflare\.com:(443|5349|3478|80)(\?transport=(tcp|udp))?$/.test(u));
+        return urls.length?[{urls,username:s.username,credential:s.credential}]:[];
+      });
+      if(servers.length)this.turnCache.set(uid,{until:Date.now()+600000,servers});
+      return servers;
+    }catch{return [];}
   }
 
   async webSocketMessage(ws, raw) {
@@ -590,7 +684,8 @@ export class Hub extends DurableObject {
     };
     if (m.op === "session") {
       if (typeof m.room!=="string" || !this.canUse(a.user,m.room) || a.room) return {error:"Нет доступа к звонку"};
-      const res = await call("POST", "/sessions/new");
+      const [res,servers] = await Promise.all([call("POST", "/sessions/new"),m.body?.turn===true?this.turnFor(a.user.id):[]]);
+      if(res.body && m.body?.turn===true)res.body.iceServers=servers;
       const current=ws.deserializeAttachment();
       if(!current?.user || current.user.id!==a.user.id || !this.canUse(a.user,m.room)) return {error:"Звонок завершён"};
       a={...current,scope:m.room};

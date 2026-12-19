@@ -1,3 +1,4 @@
+import { Relay } from "./relay.js";
 import { Voice } from "./voice.js";
 
 // ---------- окружение ----------
@@ -314,35 +315,81 @@ function start() {
   connect();
 }
 
+const clientId=crypto.randomUUID();
+let fallback=false, failures=0, online=false, voiceRetry=0;
+function netStatus(text){
+  $("serverName").textContent=text;
+  if($("networkStatus"))$("networkStatus").textContent=text;
+}
+function forceMode(){
+  prefs.https=!prefs.https;savePrefs();fallback=false;failures=0;
+  closeModal();
+  clearTimeout(wsTimer);
+  if(ws && ws.readyState<2){ws.manual=true;ws.close();}
+  else connect();
+}
+function networkControls(){
+  return [el("h2",{},"Связь"),el("div",{id:"networkStatus",class:"small"},$("serverName").textContent),
+    el("div",{class:"muted tiny"},voice?.pc ? "Звонок · "+(voice.route||voice.pc.connectionState)+(voice.turnReady?" · TURN доступен":" · без TURN") : "Сейчас без звонка"),
+    el("button",{class:"pill",onclick:forceMode},prefs.https?"Вернуть автовыбор сети":"Всегда использовать HTTPS")];
+}
 function connect() {
   clearTimeout(wsTimer);
-  const url = auth.server.replace(/^http/, "ws") + "/api/ws";
-  ws = new WebSocket(url);
-  ws.onopen = () => { ws.send(JSON.stringify({ t: "hello", key: auth.key, privateMedia: true, groups: true })); };
-  ws.onmessage = (e) => onMessage(JSON.parse(e.data));
-  ws.onclose = (e) => {
+  if(!auth)return;
+  online=false;
+  const relay=prefs.https||fallback;
+  const mode=relay?"HTTPS":"WebSocket";
+  netStatus("Подключаюсь · "+mode);
+  const socket=ws=relay?new Relay(invoke,clientId):new WebSocket(auth.server.replace(/^http/, "ws") + "/api/ws");
+  let watchdog;
+  function timeout(){
+    if(ws!==socket)return;
+    socket.onclose({code:1006});
+    socket.close();
+  }
+  function arm(ms){clearTimeout(watchdog);watchdog=setTimeout(timeout,ms);}
+  arm(relay?26000:8500);
+  socket.onopen=()=>{if(ws===socket)socket.send(JSON.stringify({t:"hello",key:auth.key,privateMedia:true,groups:true}));};
+  socket.onmessage=e=>{
+    if(ws!==socket)return;
+    const m=JSON.parse(e.data);
+    if(m.t==="ready"){
+      online=true;failures=0;
+      netStatus("На связи · "+mode);
+    }
+    if(online){if(relay)clearTimeout(watchdog);else arm(35000);}
+    onMessage(m);
+  };
+  socket.onclose = (e) => {
+    if(ws!==socket)return;
+    ws=null;online=false;clearTimeout(watchdog);
+    if(!prefs.https && !socket.manual){
+      if(!relay){fallback=true;failures=0;}
+      else if(++failures>=2){fallback=false;failures=0;}
+    }
+    netStatus("Восстанавливаю связь · "+(prefs.https||fallback?"HTTPS":"WebSocket"));
     endRing();stopWatching();
     for (const [, w] of rpcWait) w.reject(new Error("связь пропала"));
     rpcWait.clear();
     if (e.code === 4003) {
       if (voice) { voice.leave(); voice = null; }
       S.room = null;
-      closePop(); closeModal(); toggleFriends(false); S.me=null; S.users.clear(); S.channels=[]; S.text=null; S.msgs.clear(); $("messages").replaceChildren(); $("msgInput").value="";
+      closePop(); closeModal(); toggleFriends(false); S.me=null; S.users.clear(); S.channels=[]; S.text=null; S.rejoin=null; S.msgs.clear(); $("messages").replaceChildren(); $("msgInput").value="";
       store.set("auth", null); auth = null;
-      return showLogin("Этот ключ не работает. Проверь его или попроси новый.");
+      netStatus("");return showLogin("Этот ключ не работает. Проверь его или попроси новый.");
     }
     const wasRoom = S.room;
     if (voice) { voice.leave(); voice = null; }
     S.room = null;
     S.rejoin = wasRoom || S.rejoin;
-    renderAll();
+    if(S.me)renderAll();
     wsTimer = setTimeout(connect, wsBackoff);
     wsBackoff = Math.min(wsBackoff * 2, 15000);
   };
 }
-setInterval(() => { if (ws?.readyState === 1) ws.send('{"t":"ping"}'); }, 25000);
+setInterval(() => { if (online && ws?.readyState === 1 && !(ws instanceof Relay)) ws.send('{"t":"ping"}'); }, 12000);
 
-const send = (m) => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
+const send = (m) => { if (online && ws?.readyState === 1) ws.send(JSON.stringify(m)); };
 
 function rtc(op, body) {
   return new Promise((resolve, reject) => {
@@ -483,7 +530,7 @@ function announce() {
     muted: !!voice?.muted, deaf: !!voice?.deaf, screen: !!voice?.screen });
 }
 
-async function joinRoom(roomId,rejoining=false) {
+async function joinRoom(roomId,rejoining=false,relayOnly=false) {
   if (!S.privateChats || !permitted(roomId) || S.joining || S.room === roomId) return;
   if (!S.realtime) return toast("Звонки пока не настроены. Можно написать в чат.", 7000);
   endRing();
@@ -500,14 +547,27 @@ async function joinRoom(roomId,rejoining=false) {
         document.querySelectorAll(`.avatar[data-uid="${uid}"]`).forEach((a) => a.classList.toggle("speaking", on));
       },
       onLevel: (lvl) => updateMeter(lvl),
-      onConn: (st) => setVoiceState(st),
+      onConn: (st) => {
+        if(voice!==pendingVoice)return;
+        setVoiceState(st);
+        if(st==="failed"||st==="disconnected"){
+          setTimeout(()=>{
+            if(voice!==pendingVoice || !online || S.room!==roomId || S.joining ||
+               !["failed","disconnected"].includes(voice.pc?.connectionState) || Date.now()-voiceRetry<60000)return;
+            voiceRetry=Date.now();
+            const relayOnly=voice.turnReady;
+            leaveRoom(true);
+            joinRoom(roomId,true,relayOnly);
+          },st==="failed"?1000:5000);
+        }
+      },
     });
     Object.assign(voice.settings, prefs.voice);
     for (const [uid, v] of Object.entries(prefs.volumes)) voice.volumes.set(uid, v);
     voice.muted = !!prefs.muted;
     voice.deaf = !!prefs.deaf;
     voice.onScreenEnded = () => { sfx("shareOff"); announce(); renderVoiceBar(); };
-    const pendingVoice=voice; try { await pendingVoice.join(); } catch(e) { pendingVoice.leave(); throw e; }
+    const pendingVoice=voice; try { await pendingVoice.join(relayOnly); } catch(e) { pendingVoice.leave(); throw e; }
     if(pendingVoice!==voice || !permitted(roomId)){pendingVoice.leave();return;}
     S.room = roomId;
     announce();
@@ -931,7 +991,7 @@ $("composer").onsubmit = (e) => {
   e.preventDefault();
   const text = $("msgInput").value;
   if (!text.trim() || !permitted(S.text)) return;
-  if(ws?.readyState!==1)return toast("Нет связи. Попробуй ещё раз.");
+  if(!online||ws?.readyState!==1)return toast("Нет связи. Попробуй ещё раз.");
   send({ t: "send", channel: S.text, text });
   $("msgInput").value = "";
 };
@@ -1104,6 +1164,7 @@ async function devices() {
 }
 
 async function openSettings() {
+  if(!S.me)return openModal(el("div",{class:"card"},...networkControls(),el("button",{class:"primary",onclick:closeModal},"Готово")));
   if(settingsOpen)return;
   settingsOpen = true;
   const v = Object.assign({ inputId: "default", outputId: "default", mode: "ptt", vadThreshold: 18,
@@ -1237,6 +1298,7 @@ async function openSettings() {
     el("div", { class: "row" }, el("span", { class: "spacer" }), el("button", { class: "pill", onclick: () => send({ t: "profile", name: pName.value, handle: pHandle.value }) }, "Сохранить имя и ник")),
     el("label", {}, "Чем занят? Это увидят друзья", status),
   ];
+  kids.push(...networkControls());
   if (S.me.owner) {
     kids.push(el("h2", {}, "Позвать друга"), el("div", { class: "row" },
       el("span", { class: "muted small" }, "Отправь другу отдельный ключ в личку. Свой ключ оставь себе.")));

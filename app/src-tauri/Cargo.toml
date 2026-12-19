@@ -1,6 +1,6 @@
 [package]
 name = "bonfire"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2021"
 description = "Zareg — чаты и звонки для друзей"
 
