@@ -14,8 +14,8 @@ const RTC = "https://rtc.live.cloudflare.com/v1/apps";
 const KEYS_FILE = "_admin/bonfire-keys.json";
 const profileId = (hash, entry) => (entry.original_hash || hash).slice(0, 12);
 const KEYS_TTL = 30_000;
-const MAX_IMAGE = 8 * 1024 * 1024;
-const IMAGE_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
+const MAX_IMAGE = 25 * 1024 * 1024;
+const IMAGE_TYPES = { "audio/webm":"opus","video/webm":"webm","video/mp4":"mp4","application/octet-stream":"bin", "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 const COLORS = ["#8FB8E8", "#C9A2E6", "#E6C27A", "#9AD0B0", "#F0A07A", "#E89AB8", "#A8C66C", "#7FC8D6"];
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), {
@@ -47,7 +47,7 @@ export default {
         headers: {
           "access-control-allow-origin": "*",
           "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
-          "access-control-allow-headers": "authorization, content-type",
+          "access-control-allow-headers": "authorization, content-type, range",
         },
       });
     }
@@ -55,7 +55,7 @@ export default {
       return env.HUB.get(env.HUB.idFromName("main")).fetch(request);
     }
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ app: "bonfire", version:"0.3.6",relay:1, privateChats:true, ok: true, realtime: env.REALTIME_APP_ID !== "CHANGE-ME" && !!env.REALTIME_APP_SECRET });
+      return json({ app: "bonfire", version:"0.4.0",relay:1, privateChats:true, ok: true, realtime: env.REALTIME_APP_ID !== "CHANGE-ME" && !!env.REALTIME_APP_SECRET });
     }
     if (url.pathname.startsWith("/api/")) {
       const hub = env.HUB.get(env.HUB.idFromName("main"));
@@ -74,6 +74,11 @@ export class Hub extends DurableObject {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL,
         color TEXT NOT NULL, owner INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, last_seen INTEGER);
+      CREATE TABLE IF NOT EXISTS cards (uid TEXT PRIMARY KEY, bio TEXT, pic TEXT, banner TEXT, hidden INTEGER);
+      CREATE TABLE IF NOT EXISTS receipts (channel TEXT, uid TEXT, seen INTEGER, PRIMARY KEY(channel,uid));
+      CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, uid TEXT, size INTEGER, digest TEXT);
+      CREATE TABLE IF NOT EXISTS budget (day INTEGER PRIMARY KEY, units INTEGER);
+      CREATE TABLE IF NOT EXISTS group_info (room TEXT PRIMARY KEY, owner TEXT,pic TEXT);
       CREATE TABLE IF NOT EXISTS chat_groups (id TEXT PRIMARY KEY, title TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS participants (room TEXT NOT NULL, uid TEXT NOT NULL, PRIMARY KEY(room,uid));
       CREATE INDEX IF NOT EXISTS by_user ON participants(uid,room);
@@ -87,6 +92,8 @@ export class Hub extends DurableObject {
       CREATE TABLE IF NOT EXISTS friends (a TEXT NOT NULL, b TEXT NOT NULL, ok INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL,
         PRIMARY KEY (a, b));
     `);
+    if(!this.sql.exec("PRAGMA table_info(messages)").toArray().some(r=>r.name==="extra"))
+      this.sql.exec("ALTER TABLE messages ADD COLUMN extra TEXT");
     // 0.2: свои имя и @ник (name из файла ключей остаётся подписью для админа)
     for (const col of ["handle TEXT", "display TEXT"]) { try { this.sql.exec(`ALTER TABLE users ADD COLUMN ${col}`); } catch {} }
     this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_handle ON users(handle)");
@@ -221,7 +228,7 @@ export class Hub extends DurableObject {
   async media(request, url) {
     const deny = () => new Response("not found", { status: 404, headers: { "cache-control": "no-store" } });
     const path = url.pathname;
-    if (!/^\/media\/[A-Za-z0-9]{24}\.(png|jpg|webp|gif)$/.test(path)) return deny();
+    if (!/^\/media\/[A-Za-z0-9]{24}\.(png|jpg|webp|gif|opus|webm|mp4|bin)$/.test(path)) return deny();
     let user;
     if (request.headers.has("authorization")) {
       user = await this.userByKey(bearer(request));
@@ -233,15 +240,40 @@ export class Hub extends DurableObject {
       const keys = await this.keyFile();
       if ([...keys].some(([h,k]) => profileId(h,k) === p.viewer)) user = { id: p.viewer };
     }
-    if (!user || !this.sql.exec("SELECT channel FROM messages WHERE image=?", path).toArray()
-        .some(row => this.canUse(user, row.channel))) return deny();
-    const obj = await this.env.MEDIA.get(path.slice(7));
+    if (!user)return deny();
+    const card=this.sql.exec("SELECT uid FROM cards WHERE pic=? OR banner=?",path,path).toArray()[0];
+    const visible=card && this.usersList(user.id).some(u=>u.id===card.uid);
+    if (!visible && !this.sql.exec("SELECT room AS channel FROM group_info WHERE pic=? UNION SELECT channel FROM messages WHERE image=?",path,path)
+        .toArray().some(row=>this.canUse(user,row.channel)))return deny();
+    const range=request.headers.get("range");
+    const span=range?.match(/^bytes=(\d{1,9})-(\d{1,9})$/);
+    const offset=Number(span?.[1]),length=Number(span?.[2])-offset+1;
+    if(range&&(!span||length<1||length>12288))return deny();
+    if(!this.reserve("media",25000))return new Response(null,{status:429});
+    const obj = await this.env.MEDIA.get(path.slice(7),span?{range:{offset,length}}:{});
     if (!obj || !Object.hasOwn(IMAGE_TYPES, obj.httpMetadata?.contentType)) return deny();
-    return new Response(obj.body, { headers: {
+    const info=this.sql.exec("SELECT digest FROM files WHERE path=?",path).toArray()[0];
+    return new Response(obj.body,{status:span?206:200,headers:{
+      ...(span?{"content-range":"bytes "+offset+"-"+Math.min(offset+length-1,obj.size-1)+"/"+obj.size}:{}),
+      "x-sha256":info?.digest||"", "access-control-expose-headers":"content-range,x-sha256",
       "content-type": obj.httpMetadata.contentType, "cache-control": "private, no-store",
       "access-control-allow-origin": "*", "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; sandbox", "referrer-policy": "no-referrer"
     } });
+  }
+
+  // Reserve blocks to limit SQL writes. A restart forfeits unused credits.
+  reserve(kind,limit){
+    const day=Math.floor(Date.now()/86400000)*10+({media:1,upload:2,relay:3}[kind]);
+    this.credits??={};
+    if(this.credits[kind]?.day!==day)this.credits[kind]={day,n:0};
+    const c=this.credits[kind];
+    if(!c.n){
+      const step=kind==="upload"?1:50;
+      if(!this.sql.exec("INSERT INTO budget VALUES(?,?) ON CONFLICT(day) DO UPDATE SET units=units+excluded.units WHERE units+excluded.units<=? RETURNING units",day,step,limit).toArray().length)return false;
+      c.n=step;
+    }
+    c.n--;return true;
   }
 
   async upload(request) {
@@ -249,13 +281,19 @@ export class Hub extends DurableObject {
     if (!user) return json({ error: "нет доступа" }, 401);
     const type = (request.headers.get("content-type") || "").split(";")[0];
     const ext = Object.hasOwn(IMAGE_TYPES, type) && IMAGE_TYPES[type];
-    if (!ext) return json({ error: "можно только png, jpg, webp или gif" }, 415);
+    if (!ext) return json({ error: "формат не поддерживается" }, 415);
     const len = Number(request.headers.get("content-length") || 0);
-    if (len > MAX_IMAGE) return json({ error: "картинка больше 8 МБ" }, 413);
+    if (len > MAX_IMAGE) return json({ error: "файл больше 25 МБ" }, 413);
     const body = await request.arrayBuffer();
-    if (body.byteLength > MAX_IMAGE) return json({ error: "картинка больше 8 МБ" }, 413);
-    const name = `${randomToken(24)}.${ext}`;
-    await this.env.MEDIA.put(name, body, { httpMetadata: { contentType: type }, customMetadata: { by: user.id } });
+    if (body.byteLength > MAX_IMAGE) return json({ error: "файл больше 25 МБ" }, 413);
+    if(!body.byteLength)return json({error:"Файл пуст"},400);
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",body)),x=>x.toString(16).padStart(2,"0")).join("");
+    const name=randomToken(24)+"."+ext;
+    if(!this.reserve("upload",400))return json({error:"Пауза до завтра"},429);
+    const used=this.sql.exec("SELECT COALESCE(SUM(size),0) AS n FROM files").one().n;
+    if(used+body.byteLength>1900000000)return json({error:"Достигнут лимит вложений Zareg"},413);
+    this.sql.exec("INSERT INTO files VALUES (?,?,?,?)","/media/"+name,user.id,body.byteLength,digest);
+    try{await this.env.MEDIA.put(name, body, { httpMetadata: { contentType: type }, customMetadata: { by: user.id } });}catch(e){this.sql.exec("DELETE FROM files WHERE path=?","/media/"+name);throw e;}
     return json({ url: `/media/${name}` });
   }
 
@@ -280,9 +318,18 @@ export class Hub extends DurableObject {
     return this.sql.exec("SELECT uid FROM participants WHERE room=?",room).toArray().map(r=>r.uid);
   }
 
+  groupInfo(room){
+    return this.sql.exec("SELECT owner,pic FROM group_info WHERE room=?",room).toArray()[0]||
+      {owner:this.sql.exec("SELECT uid FROM participants WHERE room=? ORDER BY rowid LIMIT 1",room).toArray()[0]?.uid};
+  }
+  ownsPic(uid,path){
+    return !path||(/^\/media\/[a-zA-Z0-9]{24}\.(webp|jpg|png|gif)$/.test(path)&&
+      !!this.sql.exec("SELECT 1 FROM files WHERE uid=? AND path=? AND size<=524288",uid,path).toArray().length);
+  }
+
   groupsFor(uid) {
     return this.sql.exec("SELECT g.id, g.title AS name, COALESCE((SELECT MAX(ts) FROM messages WHERE channel=g.id),g.created) AS ts FROM chat_groups g JOIN participants p ON p.room=g.id WHERE p.uid=? ORDER BY ts DESC",uid)
-      .toArray().map(row=>({...row,kind:"group",members:this.members(row.id)}));
+      .toArray().map(row=>({...row,kind:"group",members:this.members(row.id),...this.groupInfo(row.id)}));
   }
 
   refreshGroups(ids, creator, opened) {
@@ -302,6 +349,7 @@ export class Hub extends DurableObject {
     const ids=[user.id,...peers], room="g:"+randomToken(20);
     this.ctx.storage.transactionSync(()=>{
       this.sql.exec("INSERT INTO chat_groups VALUES (?,?,?)",room,title,Date.now());
+      this.sql.exec("INSERT INTO group_info VALUES(?,?,NULL)",room,user.id);
       for (const id of ids) this.sql.exec("INSERT INTO participants VALUES (?,?)",room,id);
     });
     this.refreshGroups(ids,user.id,room);
@@ -311,7 +359,9 @@ export class Hub extends DurableObject {
     if (typeof room !== "string" || !room.startsWith("g:")) return;
     const ids=this.members(room);
     if (!ids.includes(user.id)) return;
+    const info=this.groupInfo(room);
     this.sql.exec("DELETE FROM participants WHERE room=? AND uid=?",room,user.id);
+    if(info.owner===user.id)this.sql.exec("UPDATE group_info SET owner=? WHERE room=?",ids.find(x=>x!==user.id)||"",room);
     this.endCalls(room);
     this.refreshGroups(ids);
   }
@@ -373,7 +423,9 @@ export class Hub extends DurableObject {
       .filter(u=>u.id===viewer || rel.has(u.id) || this.sql.exec("SELECT 1 FROM participants p JOIN participants q ON p.room=q.room WHERE p.uid=? AND q.uid=? LIMIT 1",viewer,u.id).toArray().length)
       .map(({ key_hash, last_seen, ...u }) => {
         const r = u.id === viewer ? "me" : rel.get(u.id) || null;
-        return { ...u, owner: !!u.owner, rel: r, last_seen: r === "friend" || r === "me" ? last_seen : null,
+        const card=this.sql.exec("SELECT bio,pic,banner,hidden FROM cards WHERE uid=?",u.id).toArray()[0];
+        if(card?.hidden&&r!=="me")last_seen=null;
+        return { ...u,bio:card?.bio,pic:card?.pic,banner:card?.banner,hidden:r==="me"?card?.hidden:undefined, owner: !!u.owner, rel: r, last_seen: r === "friend" || r === "me" ? last_seen : null,
           gone: !!this.keys && !this.keys.has(key_hash) };
       });
   }
@@ -390,7 +442,7 @@ export class Hub extends DurableObject {
       const friend=id===viewer || rel.get(id)==="friend";
       const visible=p.room && this.canUse({id:viewer},p.room);
       if(!visible) {
-        if(friend) out[id]={room:null,session:null,tracks:[],status:p.status};
+        if(friend && (id===viewer||!this.sql.exec("SELECT hidden FROM cards WHERE uid=?",id).toArray()[0]?.hidden)) out[id]={room:null,session:null,tracks:[],status:p.status};
         continue;
       }
       out[id]={...p,status:friend?p.status:""};
@@ -437,6 +489,7 @@ export class Hub extends DurableObject {
     if(raw.length>100000)return reply({},413);
     let req;
     try{req=JSON.parse(raw);}catch{return reply({},400);}
+    if(!this.reserve("relay",45000))return reply({},429);
     this.expirePolls();
     if(req?.op==="open"){
       const key=bearer(request);
@@ -526,7 +579,7 @@ export class Hub extends DurableObject {
       user.owner = !!user.owner;
       ws.serializeAttachment({ user, groups:m.groups===true, loginHash: await sha256(m.key), privateMedia: m.privateMedia === true, room: null, session: null, tracks: [], status: "" });
       this.sql.exec("UPDATE users SET last_seen = ? WHERE id = ?", Date.now(), user.id);
-      this.send(ws, { t: "ready", me: user, users: this.usersList(user.id), channels: [], privateChats:true, groups:m.groups===true ? this.groupsFor(user.id) : [],
+      this.send(ws, { t: "ready", liquid:true, me: user, users: this.usersList(user.id), channels: [], privateChats:true, groups:m.groups===true ? this.groupsFor(user.id) : [],
         presence: this.presenceFor(user.id), dms: this.myDms(user.id).filter((d) => this.isFriend(user.id, d.channel.split(":").find((x) => x !== "dm" && x !== user.id))), realtime: !!this.env.REALTIME_APP_SECRET && this.env.REALTIME_APP_ID !== "CHANGE-ME" });
       this.broadcastPresence(ws);
       if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + 60_000);
@@ -553,19 +606,62 @@ export class Hub extends DurableObject {
           return this.send(ws, { t: "found", handle: h, user: u && u.id !== user.id ? u : null, self: u?.id === user.id });
         }
         case "friend": return this.friend(user, String(m.id || ""), m.action);
+        case "card":{
+          if(!this.ownsPic(user.id,m.pic)||!this.ownsPic(user.id,m.banner)||!/^#[0-9a-f]{6}$/i.test(m.color))return;
+          this.sql.exec("INSERT OR REPLACE INTO cards VALUES(?,?,?,?,?)",user.id,String(m.bio||"").slice(0,160),m.pic||null,m.banner||null,+!!m.hidden);
+          this.sql.exec("UPDATE users SET color=? WHERE id=?",m.color,user.id);
+          this.broadcastUsers();return this.broadcastPresence();
+        }
+        case "manage":{
+          const room=m.channel;
+          if(!room?.startsWith("g:")||!this.canUse(user,room)||this.groupInfo(room).owner!==user.id)return;
+          const ids=this.members(room);
+          if(m.add && ids.length<16 && !ids.includes(m.add)&&this.isFriend(user.id,m.add)){
+            this.sql.exec("INSERT INTO participants VALUES (?,?)",room,m.add);ids.push(m.add);
+          }else if(m.remove && m.remove!==user.id && ids.includes(m.remove)){
+            this.sql.exec("DELETE FROM participants WHERE room=? AND uid=?",room,m.remove);this.endCalls(room);
+          }else if(m.pic && this.ownsPic(user.id,m.pic)){
+            this.sql.exec("INSERT OR REPLACE INTO group_info VALUES(?,?,?)",room,user.id,m.pic);
+          }else return;
+          return this.refreshGroups(ids);
+        }
+        case "seen":{
+          const ch=this.canUse(user,m.channel);
+          if(!ch||!Number.isSafeInteger(m.id)||!this.sql.exec("SELECT 1 FROM messages WHERE channel=? AND id=?",ch.id,m.id).toArray().length)return;
+          if(this.sql.exec("INSERT INTO receipts VALUES(?,?,?) ON CONFLICT(channel,uid) DO UPDATE SET seen=excluded.seen WHERE seen<excluded.seen RETURNING seen",ch.id,user.id,m.id).toArray().length)
+            this.deliver(ch,{t:"seen",channel:ch.id,id:m.id,uid:user.id});
+          return;
+        }
+        case "change":{
+          if(!Number.isSafeInteger(m.id))return;
+          const row=this.sql.exec("SELECT * FROM messages WHERE id=?",m.id).toArray()[0];
+          const ch=row&&this.canUse(user,row.channel);
+          if(!ch)return;
+          const extra=JSON.parse(row.extra||"{}");
+          if(m.action==="edit" && row.user_id===user.id && typeof m.text==="string"&&m.text.trim()){
+            row.text=m.text.slice(0,4000);extra.edited=true;
+          }else if(m.action==="pin")extra.pin=!extra.pin;
+          else if(m.action==="react"&&["❤️","😂","👍","🔥","😮","😢","👏","💯"].includes(m.value)){
+            extra.reactions??={};
+            if(extra.reactions[user.id]===m.value)delete extra.reactions[user.id];else extra.reactions[user.id]=m.value;
+          }else return;
+          row.extra=JSON.stringify(extra);
+          this.sql.exec("UPDATE messages SET text=?,extra=? WHERE id=?",row.text,row.extra,row.id);
+          return this.deliver(ch,{t:"changed",message:row});
+        }
         case "history": {
           if (!this.canUse(user, m.channel)) return;
           const before = Number(m.before) || Number.MAX_SAFE_INTEGER;
           const rows = this.sql.exec(
-            "SELECT id, channel, user_id, text, image, ts FROM messages WHERE channel = ? AND id < ? ORDER BY id DESC LIMIT 50",
+            "SELECT id, channel, user_id, text, image, ts, extra FROM messages WHERE channel = ? AND id < ? ORDER BY id DESC LIMIT 50",
             String(m.channel), before).toArray().reverse();
-          return this.send(ws, { t: "history", channel: m.channel, messages: rows.map(row => this.attachment(ws, row)), more: rows.length === 50 });
+          return this.send(ws, { t: "history", channel: m.channel, seen:this.sql.exec("SELECT uid,seen FROM receipts WHERE channel=?",m.channel).toArray(), messages: rows.map(row => this.attachment(ws, row)), more: rows.length === 50 });
         }
         case "search": {
           const q = String(m.q || "").trim().slice(0, 64);
           if (!q) return;
           const rows = this.sql.exec(
-            "SELECT id, channel, user_id, text, image, ts FROM messages WHERE text LIKE ? ESCAPE '\\' AND ((channel LIKE 'dm:%' AND instr(channel, ?) > 0 AND EXISTS (SELECT 1 FROM friends WHERE ok=1 AND channel = 'dm:' || min(a,b) || ':' || max(a,b))) OR channel IN (SELECT room FROM participants WHERE uid=?)) ORDER BY id DESC LIMIT 50",
+            "SELECT id, channel, user_id, text, image, ts, extra FROM messages WHERE text LIKE ? ESCAPE '\\' AND ((channel LIKE 'dm:%' AND instr(channel, ?) > 0 AND EXISTS (SELECT 1 FROM friends WHERE ok=1 AND channel = 'dm:' || min(a,b) || ':' || max(a,b))) OR channel IN (SELECT room FROM participants WHERE uid=?)) ORDER BY id DESC LIMIT 50",
             "%" + q.replace(/[\\%_]/g, (c) => "\\" + c) + "%", user.id,user.id).toArray();
           return this.send(ws, { t: "search", q, messages: rows.filter(row => this.canUse(user, row.channel)).map(row => this.attachment(ws, row)) });
         }
@@ -573,16 +669,17 @@ export class Hub extends DurableObject {
           let ch = this.canUse(user, m.channel);
           if (!ch) return;
           const text = String(m.text || "").slice(0, 4000);
-          const image = typeof m.image === "string" && /^\/media\/[A-Za-z0-9]{24}\.(png|jpg|webp|gif)$/.test(m.image) ? m.image : null;
+          const image = typeof m.image === "string" && /^\/media\/[A-Za-z0-9]{24}\.(png|jpg|webp|gif|opus|webm|mp4|bin)$/.test(m.image) ? m.image : null;
           if (!text.trim() && !image) return;
           if (image) {
             const meta = await this.env.MEDIA.head(image.slice(7));
             if (meta?.customMetadata?.by !== user.id || !(ch=this.canUse(user, ch.id))) return;
           }
           const ts = Date.now();
-          const id = this.sql.exec("INSERT INTO messages (channel, user_id, text, image, ts) VALUES (?, ?, ?, ?, ?) RETURNING id",
-            ch.id, user.id, text, image, ts).one().id;
-          return this.deliver(ch, { t: "msg", message: { id, channel: ch.id, user_id: user.id, text, image, ts } });
+          const reply=Number.isSafeInteger(m.reply)&&this.sql.exec("SELECT 1 FROM messages WHERE channel=? AND id=?",ch.id,m.reply).toArray().length?m.reply:null;
+          const extra=JSON.stringify({reply,sticker:!!m.sticker,file:image?String(m.file||"").slice(0,100):"",forward:!!m.forward});
+          const id=this.sql.exec("INSERT INTO messages (channel,user_id,text,image,ts,extra) VALUES(?,?,?,?,?,?) RETURNING id",ch.id,user.id,text,image,ts,extra).one().id;
+          return this.deliver(ch, { t: "msg", message: { id, channel: ch.id, user_id: user.id, text, image, ts, extra } });
         }
         case "delete_msg": {
           const row = this.sql.exec("SELECT user_id, channel FROM messages WHERE id = ?", Number(m.id)).toArray()[0];

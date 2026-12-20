@@ -192,3 +192,58 @@ test("TURN is optional, cached and limited to Cloudflare URLs",async()=>{
     assert.deepEqual(await hub.turnFor("b"),[]);
   }finally{globalThis.fetch=original;}
 });
+test("Liquid mutations, owner roles, read receipts and revocation",async()=>{
+ const {hub,sql,a,b,ch}=await fixture(),other=await hub.userByKey(three);
+ const sockets=[a,b,other].map((u,i)=>{
+   u.handle="u"+i;
+   sql.exec("UPDATE users SET handle=? WHERE id=?",u.handle,u.id);
+   let state={user:u,loginHash:id([one,two,three][i]),groups:true,privateMedia:true};
+   return {log:[],deserializeAttachment:()=>structuredClone(state),serializeAttachment:s=>{state=structuredClone(s)},send(raw){this.log.push(JSON.parse(raw));}};
+ });
+ hub.ctx.getWebSockets=()=>sockets;
+ const post=(i,m)=>hub.webSocketMessage(sockets[i],JSON.stringify(m));
+ const last=(i,t)=>sockets[i].log.findLast(e=>e.t===t);
+ await post(0,{t:"send",channel:ch,text:"hello",reply:1});
+ const msg=last(1,"msg").message;
+ assert.equal(JSON.parse(msg.extra).reply,1);
+ await post(1,{t:"change",action:"edit",id:msg.id,text:"bad"});
+ await post(2,{t:"change",action:"react",id:msg.id,value:"🔥"});
+ assert.equal(last(0,"changed"),undefined);
+ await post(0,{t:"change",action:"edit",id:msg.id,text:"edited"});
+ await post(1,{t:"change",action:"pin",id:msg.id});
+ await post(1,{t:"change",action:"react",id:msg.id,value:"🔥"});
+ await post(1,{t:"seen",channel:ch,id:msg.id});
+ await post(0,{t:"history",channel:ch});
+ const history=last(0,"history");
+ assert.equal(history.messages.at(-1).text,"edited");
+ assert.equal(JSON.parse(history.messages.at(-1).extra).reactions[b.id],"🔥");
+ assert.equal(history.seen[0].seen,msg.id);
+ assert.equal(last(2,"changed"),undefined);
+ await post(0,{t:"card",color:"#123456",hidden:true,bio:"test"});
+ assert.equal(hub.presenceFor(b.id)[a.id],undefined);
+ sql.exec("INSERT INTO friends VALUES(?,?,1,0)",a.id,other.id);
+ await post(0,{t:"create_group",name:"test",members:[b.id,other.id]});
+ const room=hub.groupsFor(a.id)[0];
+ assert.equal(room.owner,a.id);
+ await post(1,{t:"manage",channel:room.id,remove:other.id});assert.ok(hub.canUse(other,room.id));
+ await post(0,{t:"manage",channel:room.id,remove:other.id});assert.equal(hub.canUse(other,room.id),null);
+});
+
+test("Liquid R2: hash, range bounds, membership and budget",async()=>{
+ const {hub,sql,ch,a}=await fixture();
+ const data=new Uint8Array(30000).fill(33);let obj;
+ hub.env.MEDIA={put:async(k,b,o)=>{obj=o;},get:async(k,o)=>({...obj,size:data.length,body:data.slice(o.range.offset,o.range.offset+o.range.length)})};
+ const put=()=>hub.fetch(new Request("https://example.invalid/api/upload",{method:"POST",headers:{authorization:"Bearer "+one,"content-type":"audio/webm"},body:data}));
+ const result=await put();assert.equal(result.status,200);
+ const path=(await result.json()).url;
+ const get=(token,start,end)=>hub.fetch(new Request("https://example.invalid"+path,{headers:{authorization:"Bearer "+token,range:"bytes="+start+"-"+end}}));
+ assert.equal((await get(two,0,9)).status,404);
+ sql.exec("INSERT INTO messages(channel,user_id,text,image,ts) VALUES(?,?,'',?,0)",ch,a.id,path);
+ assert.equal((await get(three,0,9)).status,404);
+ assert.equal((await get(two,0,12288)).status,404);
+ const res=await get(two,12288,24575);
+ assert.equal(res.status,206);assert.equal((await res.arrayBuffer()).byteLength,12288);
+ assert.equal(res.headers.get("x-sha256"),createHash("sha256").update(data).digest("hex"));
+ sql.exec("UPDATE files SET size=1900000000");
+ assert.equal((await put()).status,413);
+});

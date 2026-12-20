@@ -18,7 +18,7 @@ function setup(){
   const ctx=vm.createContext({
     crypto,WebSocket,Relay,auth:{server:"https://example.invalid",key:"test"},
     prefs:{},ws:null,wsTimer:null,wsBackoff:1000,voice:null,rpcWait:new Map(),S:{},
-    $:()=>({}),endRing(){},stopWatching(){},renderAll(){},onMessage(){},
+    $:()=>({}),discardRec(){},endRing(){},stopWatching(){},renderAll(){},onMessage(){},
     setInterval(){},invoke(){return new Promise(()=>{});},
     setTimeout(fn,ms){timers.set(++next,{fn,ms});return next;},
     clearTimeout(id){timers.delete(id);}

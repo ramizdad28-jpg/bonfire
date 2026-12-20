@@ -5,6 +5,7 @@
 <title>Zareg</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="glass.css">
 </head>
 <body>
 <div id="app">
@@ -15,7 +16,8 @@
     <span class="brand" data-tauri-drag-region>Zareg</span>
     <span class="muted small" id="serverName" data-tauri-drag-region></span>
     <span class="spacer" data-tauri-drag-region></span>
-    <span class="update hidden" id="updateBadge"><button class="link" id="updateBtn">Есть обновление</button></span>
+    <button id="news" class="pill">Что нового</button>
+    <span class="update hidden" id="updateBadge"><button class="link" id="updateBtn">↓ Обновить</button></span>
     <button class="win" id="winMin" aria-label="Свернуть">—</button>
     <button class="win" id="winMax" aria-label="Развернуть">▢</button>
     <button class="win close" id="winClose" aria-label="Закрыть">✕</button>
@@ -29,7 +31,7 @@
       <label>Ключ<input type="password" id="loginKey" required autocomplete="off" spellcheck="false" placeholder="bf-…"></label>
       <button class="primary" type="submit">Зайти</button>
       <p class="muted tiny">Ключ только для тебя. Не пересылай его даже друзьям.</p>
-      <p class="error" id="loginError"></p>
+      <button id="demo" type="button" class="pill">Посмотреть демо без ключа</button><p class="error" id="loginError"></p>
     </form>
   </section>
 
@@ -52,7 +54,7 @@
       <button class="chan action" id="newChat"><svg viewBox="0 0 24 24"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M10 14l1-4L19 2l3 3-8 8z"/></svg>Новый чат</button>
       <button class="chan action" id="newGroup"><svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="4"/><path d="M1 21v-2a7 5 0 0 1 14 0v2m4-15v8m-4-4h8"/></svg>Создать группу</button>
       <button class="chan action" id="friendsBtn"><svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="4"/><path d="M1 21v-2a7 5 0 0 1 14 0v2M15 4a4 4 0 0 1 0 8m2 3q5 1 5 6"/></svg>Друзья<span id="pending" class="badge hidden"></span></button>
-      <div class="section" id="groupTitle">Группы</div><div id="groupList"></div>
+      <div class="shelf"><button id="saved">★ Избранное</button><button id="archive">Архив</button><button id="recentCalls">Звонки</button></div><div class="section" id="groupTitle">Группы</div><div id="groupList"></div>
       <div class="section" id="dmTitle">Личка</div><div id="dmList"></div>
       <div class="spacer"></div>
       <div id="voiceStatus" class="voice-status hidden">
@@ -82,21 +84,21 @@
       <div class="chat-head">
         <span class="hash" id="chanHash">#</span><span class="title" id="chanName"></span>
         <span class="spacer"></span>
-        <button class="pill hidden" id="details"></button><label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <button class="pill hidden" id="roomMenu">•••</button><button class="pill hidden" id="details"></button><label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           <input id="searchInput" placeholder="Поиск в чатах" aria-label="Поиск в чатах"></label><button class="pill hidden" id="call"></button>
       </div>
       <div id="live" class="hidden"></div><div class="stage hidden" id="stage">
         <div class="stage-bar"><span id="stageTitle"></span><span class="spacer"></span>
-          <button class="pill" id="stageFull">На весь экран</button><button class="pill" id="stageClose">Закрыть</button></div>
+          <button id="pip" class="pill">В окне</button><button class="pill" id="stageFull">На весь экран</button><button class="pill" id="stageClose">Закрыть</button></div>
         <video id="stageVideo" muted autoplay playsinline></video>
       </div>
-      <div class="messages" id="messages"></div>
+      <div id="pinned" class="hidden"></div><div class="messages" id="messages"></div>
       <div class="typing muted tiny" id="typing"></div>
-      <form class="composer" id="composer">
-        <button type="button" class="icon" id="attachBtn" aria-label="Прикрепить картинку"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
-        <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
-        <input id="msgInput" maxlength="4000" autocomplete="off" placeholder="Напиши что-нибудь…" aria-label="Сообщение">
-        <button type="submit" class="icon accent" aria-label="Отправить"><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+      <div id="composeHint" class="hidden"></div><form class="composer" id="composer">
+        <button type="button" class="icon" id="attachBtn" aria-label="Прикрепить файл"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+        <input type="file" id="fileInput" multiple hidden>
+        <button type="button" class="icon glyph" id="smile" title="Эмодзи и стикеры">☺</button><input id="msgInput" maxlength="4000" autocomplete="off" placeholder="Напиши что-нибудь…" aria-label="Сообщение">
+        <button type="button" class="icon" title="Голосовое сообщение" id="record"><svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="13" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button><button type="submit" class="icon accent" aria-label="Отправить"><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
       </form>
     </section>
 

@@ -395,9 +395,9 @@ export class Voice {
 
   async startScreen(quality) {
     const pc = this.pc;
-    const fps = quality === "smooth" ? 60 : 30;
+    const fps = quality === "smooth" ? 60 : quality==="eco"?15:30;const height=quality==="eco"?480:quality==="hd"?720:1080;
     const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: fps, max: fps }, height: { ideal: 1080, max: 1080 } },
+      video: { frameRate: { ideal: fps, max: fps }, height: { ideal: height, max: height } },
       audio: true,
     });
     const added = [];
@@ -410,7 +410,7 @@ export class Voice {
         v.contentHint = quality === "smooth" ? "motion" : "detail";
         const tv = pc.addTransceiver(v, { direction: "sendonly" });
         added.push(tv);
-        await this.limitBitrate(tv.sender, quality === "smooth" ? 6000000 : 3500000);
+        await this.limitBitrate(tv.sender, quality === "smooth" ? 6000000 : quality==="eco"?550000:quality==="hd"?1600000:3500000);
         const ta = a ? pc.addTransceiver(a, { direction: "sendonly" }) : null;
         if (ta) added.push(ta);
         await localOffer(pc);
