@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="glass.css">
 </head>
 <body>
-<div id="app">
+<div id="app"><div id="splash"><img src="zareg.png" alt=""><b>Zareg</b></div>
 
   <!-- заголовок окна -->
   <header class="titlebar" data-tauri-drag-region>
@@ -38,11 +38,23 @@
   <!-- имя и ник при первом входе -->
   <section id="setup" class="login hidden">
     <form id="setupForm" class="card">
-      <h1>Как тебя подписать?</h1>
+      <h1>Давай знакомиться</h1>
       <p class="muted">Друзья найдут тебя по @нику, а в чате увидят твоё имя.</p>
-      <label>Имя<input id="setupName" required maxlength="24" autocomplete="off" placeholder="Твоё имя"></label>
-      <label>Ник<div class="handle"><span>@</span><input id="setupHandle" required maxlength="20" autocomplete="off" spellcheck="false" placeholder="твой ник"></div></label>
-      <p class="muted tiny">Для ника подойдут латинские буквы, цифры, _ и точка. От 3 до 20 знаков. Потом можно поменять.</p>
+      <div class="deviceGrid"><label>Имя<input id="setupName" required maxlength="24" autocomplete="off" placeholder="Твоё имя"></label>
+      <label>Ник<div class="handle"><span>@</span><input id="setupHandle" required maxlength="20" autocomplete="off" spellcheck="false" placeholder="твой ник"></div></label></div>
+      <p class="muted tiny">Для ника подойдут латинские буквы, цифры, _ и точка. От 3 до 20 знаков.</p>
+      <button type="button" class="pill" id="firstPic">+ Выбрать аватар</button>
+      <div class="audioSetup">
+        <h2>Проверим звук?</h2>
+        <div class="deviceGrid"><label>Микрофон<select id="firstIn"><option value="default">Как в Windows</option></select></label>
+        <label>Наушники или колонки<select id="firstOut"><option value="default">Как в Windows</option></select></label></div>
+        <div class="wrap"><button type="button" id="firstTest" class="pill">Проверить микрофон</button><button type="button" id="firstTone" class="pill">Послушать звук</button></div>
+        <progress id="firstMeter" value="0" max="100"></progress>
+        <div id="firstHelp" role="status">Для списка устройств разреши доступ при проверке. Можно настроить позже.</div>
+        <div class="deviceGrid"><label>Как говорить в звонках<select id="firstMode"><option value="vad">По голосу</option><option value="ptt">Удерживая клавишу</option></select></label>
+        <label id="firstSensitivity">Порог голоса<input id="firstGate" type="range" min="1" max="80" value="18"></label></div>
+      </div>
+      <label class="row"><input id="firstGame" type="checkbox" checked> Показывать друзьям название игры</label>
       <button class="primary" type="submit">Поехали</button>
       <p class="error" id="setupError"></p>
     </form>
@@ -87,10 +99,13 @@
         <button class="pill hidden" id="roomMenu">•••</button><button class="pill hidden" id="details"></button><label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           <input id="searchInput" placeholder="Поиск в чатах" aria-label="Поиск в чатах"></label><button class="pill hidden" id="call"></button>
       </div>
-      <div id="live" class="hidden"></div><div class="stage hidden" id="stage">
+      <div id="live" class="hidden"></div><div id="callBoard" class="hidden wrap"><button class="pill" id="camera">Камера</button><button class="pill" id="viewCams">Смотреть камеры</button><button class="pill" id="soundsPanel">Звуки</button><button class="pill" id="floating">Мини-окно</button></div>
+      <div id="videoGrid" class="hidden"></div>
+      <div class="selfShare"><video id="ownScreen" class="hidden" muted autoplay playsinline></video><canvas id="ownInk" width="1280" height="720"></canvas></div>
+      <div class="stage hidden" id="stage">
         <div class="stage-bar"><span id="stageTitle"></span><span class="spacer"></span>
-          <button id="pip" class="pill">В окне</button><button class="pill" id="stageFull">На весь экран</button><button class="pill" id="stageClose">Закрыть</button></div>
-        <video id="stageVideo" muted autoplay playsinline></video>
+          <button class="pill" id="draw">Рисовать</button><button class="pill" id="clearInk">Стереть</button><button id="pip" class="pill">В окне</button><button class="pill" id="stageFull">На весь экран</button><button class="pill" id="stageClose">Закрыть</button></div>
+        <div id="shareFrame"><video id="stageVideo" muted autoplay playsinline></video><canvas width="1280" height="720" id="ink"></canvas></div>
       </div>
       <div id="pinned" class="hidden"></div><div class="messages" id="messages"></div>
       <div class="typing muted tiny" id="typing"></div>

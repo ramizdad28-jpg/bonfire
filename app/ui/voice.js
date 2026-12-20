@@ -55,7 +55,7 @@ export class Voice {
     this.byMid = new Map(); // mid -> key
     this.volumes = new Map(); // userId -> 0..200
     this.settings = {
-      inputId: "default", outputId: "default", mode: "ptt", vadThreshold: 18,
+      inputId: "default", outputId: "default", mode: "vad", vadThreshold: 18,
       noiseSuppression: true, echoCancellation: true, autoGainControl: true,
     };
     this.muted = false;
@@ -246,6 +246,7 @@ export class Voice {
 
   myTracks() {
     const t = [{ name: `${this.me}-mic`, kind: "audio", role: "mic" }];
+    if(this.camera)t.push({name:this.me+"-camera",kind:"video",role:"camera"});
     if (this.screen) {
       t.push({ name: `${this.me}-screen`, kind: "video", role: "screen" });
       if (this.screen.audio) t.push({ name: `${this.me}-screenaudio`, kind: "audio", role: "screenaudio" });
@@ -263,6 +264,7 @@ export class Voice {
   }
 
   leave() {
+    this.camera?.stream.getTracks().forEach(t=>t.stop());this.camera=null;
     clearInterval(this.meterTimer);
     this.meterTimer = null;
     for (const key of [...this.pulled.keys()]) this.dropNodes(key);
@@ -392,6 +394,53 @@ export class Voice {
   }
 
   // ---------- экран ----------
+
+  async startCamera(quality) {
+    const pc = this.pc;
+    const height=quality==="hd"?720:quality==="full"?1080:480;
+    const stream=await navigator.mediaDevices.getUserMedia({video:{height:{ideal:height,max:height},frameRate:{ideal:24,max:30}},audio:false});
+    const added = [];
+    return this.queue(async () => {
+      try {
+        if (!pc || this.pc !== pc) throw new Error("сначала зайди в звонок");
+        if (this.camera) throw new Error("камера уже включена");
+        const v = stream.getVideoTracks()[0];
+        const a = stream.getAudioTracks()[0];
+        v.contentHint = "motion";
+        const tv = pc.addTransceiver(v, { direction: "sendonly" });
+        added.push(tv);
+        await this.limitBitrate(tv.sender, height===480?480000:height===720?1100000:1900000);
+        const ta = a ? pc.addTransceiver(a, { direction: "sendonly" }) : null;
+        if (ta) added.push(ta);
+        await localOffer(pc);
+        const tracks = [{ location: "local", mid: tv.mid, trackName: `${this.me}-camera` }];
+        if (ta) tracks.push({ location: "local", mid: ta.mid, trackName: `${this.me}-cameraaudio` });
+        const res = await this.rtc("push", { sessionDescription: { type: "offer", sdp: pc.localDescription.sdp }, tracks });
+        await pc.setRemoteDescription(res.sessionDescription);
+        this.camera = { stream, video: tv, audio: ta };
+        v.onended = () => this.stopCamera().catch(()=>{}).finally(() => this.onCameraEnded?.());
+        return stream;
+      } catch (err) {
+        stream.getTracks().forEach(t => t.stop());
+        if (added.length && pc.signalingState === "have-local-offer") {
+          await pc.setLocalDescription({type:"rollback"}).catch(() => {});
+        }
+        for (const tr of added) { try { tr.stop(); } catch {} }
+        throw err;
+      }
+    });
+  }
+
+  stopCamera() {
+    if (!this.camera) return Promise.resolve();
+    const s = this.camera;
+    this.camera = null;
+    s.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    return this.queue(async () => {
+      if (!this.pc) return;
+      await this.closeMids([s.video.mid, s.audio?.mid].filter(Boolean));
+    });
+  }
 
   async startScreen(quality) {
     const pc = this.pc;

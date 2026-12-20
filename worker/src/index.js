@@ -55,7 +55,7 @@ export default {
       return env.HUB.get(env.HUB.idFromName("main")).fetch(request);
     }
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ app: "bonfire", version:"0.4.0",relay:1, privateChats:true, ok: true, realtime: env.REALTIME_APP_ID !== "CHANGE-ME" && !!env.REALTIME_APP_SECRET });
+      return json({ app: "bonfire", version:"1.0.0",relay:1, privateChats:true, ok: true, realtime: env.REALTIME_APP_ID !== "CHANGE-ME" && !!env.REALTIME_APP_SECRET });
     }
     if (url.pathname.startsWith("/api/")) {
       const hub = env.HUB.get(env.HUB.idFromName("main"));
@@ -74,6 +74,11 @@ export class Hub extends DurableObject {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL,
         color TEXT NOT NULL, owner INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, last_seen INTEGER);
+      CREATE TABLE IF NOT EXISTS scheduled(id INTEGER PRIMARY KEY AUTOINCREMENT,uid TEXT,login TEXT,channel TEXT,body TEXT,due INTEGER);
+      CREATE INDEX IF NOT EXISTS due_schedule ON scheduled(due);
+      CREATE TABLE IF NOT EXISTS flair(uid TEXT PRIMARY KEY,frame TEXT,badge TEXT);
+      CREATE TABLE IF NOT EXISTS pinned(channel TEXT,mid INTEGER PRIMARY KEY);
+      CREATE INDEX IF NOT EXISTS channel_pins ON pinned(channel,mid);
       CREATE TABLE IF NOT EXISTS cards (uid TEXT PRIMARY KEY, bio TEXT, pic TEXT, banner TEXT, hidden INTEGER);
       CREATE TABLE IF NOT EXISTS receipts (channel TEXT, uid TEXT, seen INTEGER, PRIMARY KEY(channel,uid));
       CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, uid TEXT, size INTEGER, digest TEXT);
@@ -196,8 +201,19 @@ export class Hub extends DurableObject {
   async alarm() {
     this.expirePolls();
     const sockets = this.sockets();
-    if (!sockets.length) return;
-    const keys = await this.keyFile(true);
+    const nextDue=()=>this.sql.exec("SELECT MIN(due) AS due FROM scheduled").one().due;
+    if(!sockets.length && !nextDue())return;
+    const keys=await this.keyFile(true);
+    for(const job of this.sql.exec("SELECT * FROM scheduled WHERE due<=? ORDER BY due LIMIT 50",Date.now()).toArray()){
+      const ch=keys.has(job.login)&&profileId(job.login,keys.get(job.login))===job.uid&&this.canUse({id:job.uid},job.channel);
+      const ts=Date.now();
+      let id;
+      this.ctx.storage.transactionSync(()=>{
+        this.sql.exec("DELETE FROM scheduled WHERE id=?",job.id);
+        if(ch)id=this.sql.exec("INSERT INTO messages(channel,user_id,text,ts) VALUES(?,?,?,?) RETURNING id",job.channel,job.uid,job.body,ts).one().id;
+      });
+      if(ch)this.deliver(ch,{t:"msg",message:{id,channel:ch.id,user_id:job.uid,text:job.body,ts}});
+    }
     const ids = new Set([...keys].map(([h,k]) => profileId(h,k)));
     for (const ws of sockets) {
       const a = ws.deserializeAttachment();
@@ -209,7 +225,8 @@ export class Hub extends DurableObject {
       }
     }
     this.broadcastPresence();
-    await this.ctx.storage.setAlarm(Date.now() + 60_000);
+    const next=nextDue();
+    if(sockets.length||next)await this.ctx.storage.setAlarm(Math.max(Date.now()+1000,Math.min(next||Infinity,sockets.length?Date.now()+60000:Infinity)));
   }
 
   // Older WebViews use <img> without Authorization. Give each viewer a short-lived,
@@ -425,7 +442,7 @@ export class Hub extends DurableObject {
         const r = u.id === viewer ? "me" : rel.get(u.id) || null;
         const card=this.sql.exec("SELECT bio,pic,banner,hidden FROM cards WHERE uid=?",u.id).toArray()[0];
         if(card?.hidden&&r!=="me")last_seen=null;
-        return { ...u,bio:card?.bio,pic:card?.pic,banner:card?.banner,hidden:r==="me"?card?.hidden:undefined, owner: !!u.owner, rel: r, last_seen: r === "friend" || r === "me" ? last_seen : null,
+        return { ...u,...this.sql.exec("SELECT frame,badge FROM flair WHERE uid=?",u.id).toArray()[0],bio:card?.bio,pic:card?.pic,banner:card?.banner,hidden:r==="me"?card?.hidden:undefined, owner: !!u.owner, rel: r, last_seen: r === "friend" || r === "me" ? last_seen : null,
           gone: !!this.keys && !this.keys.has(key_hash) };
       });
   }
@@ -579,10 +596,10 @@ export class Hub extends DurableObject {
       user.owner = !!user.owner;
       ws.serializeAttachment({ user, groups:m.groups===true, loginHash: await sha256(m.key), privateMedia: m.privateMedia === true, room: null, session: null, tracks: [], status: "" });
       this.sql.exec("UPDATE users SET last_seen = ? WHERE id = ?", Date.now(), user.id);
-      this.send(ws, { t: "ready", liquid:true, me: user, users: this.usersList(user.id), channels: [], privateChats:true, groups:m.groups===true ? this.groupsFor(user.id) : [],
+      this.send(ws, { t: "ready", one:true, liquid:true, me: user, users: this.usersList(user.id), channels: [], privateChats:true, groups:m.groups===true ? this.groupsFor(user.id) : [],
         presence: this.presenceFor(user.id), dms: this.myDms(user.id).filter((d) => this.isFriend(user.id, d.channel.split(":").find((x) => x !== "dm" && x !== user.id))), realtime: !!this.env.REALTIME_APP_SECRET && this.env.REALTIME_APP_ID !== "CHANGE-ME" });
       this.broadcastPresence(ws);
-      if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + 60_000);
+      if ((await this.ctx.storage.getAlarm()||Infinity)>Date.now()+60000) await this.ctx.storage.setAlarm(Date.now()+60000);
       return;
     }
     let user = a.user;
@@ -606,10 +623,44 @@ export class Hub extends DurableObject {
           return this.send(ws, { t: "found", handle: h, user: u && u.id !== user.id ? u : null, self: u?.id === user.id });
         }
         case "friend": return this.friend(user, String(m.id || ""), m.action);
+        case "plan": {
+          if(m.cancel)this.sql.exec("DELETE FROM scheduled WHERE uid=? AND id=?",user.id,Number(m.cancel));
+          if(m.due){
+            if(!this.canUse(user,m.channel)||!Number.isSafeInteger(m.due)||m.due<Date.now()+5000||m.due>Date.now()+30*86400000||typeof m.text!=="string"||!m.text.trim()||m.text.length>4000)throw Error("Проверь чат, текст и дату в ближайшие 30 дней");
+            if(this.sql.exec("SELECT count(*) n FROM scheduled WHERE uid=?",user.id).one().n>=20)throw Error("Уже запланировано 20 сообщений");
+            this.sql.exec("INSERT INTO scheduled(uid,login,channel,body,due) VALUES(?,?,?,?,?)",user.id,a.loginHash,m.channel,m.text,m.due);
+            const alarm=await this.ctx.storage.getAlarm();
+            if(!alarm||alarm>m.due)await this.ctx.storage.setAlarm(m.due);
+          }
+          return this.send(ws,{t:"plan",list:this.sql.exec("SELECT id,channel,body,due FROM scheduled WHERE uid=? ORDER BY due",user.id).toArray()});
+        }
+        case "pins":{
+          if(!this.canUse(user,m.channel))return;
+          const rows=this.sql.exec("SELECT messages.* FROM pinned JOIN messages ON messages.id=pinned.mid WHERE pinned.channel=? AND messages.channel=? ORDER BY mid DESC LIMIT 100",m.channel,m.channel).toArray();
+          return this.send(ws,{t:"pins",channel:m.channel,rows:rows.map(r=>this.attachment(ws,r))});
+        }
+        case "call_event":{
+          if(!a.room||!this.canUse(user,a.room))return;
+          const points=m.points;
+          const ink=Array.isArray(points)&&points.length>=4&&points.length<=160&&points.length%2===0&&points.every(v=>Number.isFinite(v)&&v>=0&&v<=1);
+          const sound=typeof m.sound==="string"&&/^data:audio\/(mpeg|webm|wav|ogg);base64,[A-Za-z0-9+/=]+$/.test(m.sound)&&m.sound.length<48000;
+          if(!ink&&!sound&&!["pop","bell","win","clear"].includes(m.effect))return;
+          this.fxTimes??=new Map();
+          const key=user.id+(ink?"ink":"sound"),now=Date.now();
+          if(now-(this.fxTimes.get(key)||0)<(ink?130:2200))return;
+          this.fxTimes.set(key,now);
+          for(const peer of this.sockets()){
+            const other=peer.deserializeAttachment();
+            if(ws!==peer&&other.room===a.room&&this.canUse(other.user,a.room))
+              this.send(peer,{t:"call_event",room:a.room,from:user.id,target:String(m.target||"").slice(0,12),points:ink?points:null,sound:sound?m.sound:null,effect:String(m.effect||"").slice(0,10)});
+          }
+          return;
+        }
         case "card":{
           if(!this.ownsPic(user.id,m.pic)||!this.ownsPic(user.id,m.banner)||!/^#[0-9a-f]{6}$/i.test(m.color))return;
           this.sql.exec("INSERT OR REPLACE INTO cards VALUES(?,?,?,?,?)",user.id,String(m.bio||"").slice(0,160),m.pic||null,m.banner||null,+!!m.hidden);
           this.sql.exec("UPDATE users SET color=? WHERE id=?",m.color,user.id);
+          this.sql.exec("INSERT OR REPLACE INTO flair VALUES(?,?,?)",user.id,["glow","orbit","ice"].includes(m.frame)?m.frame:"",["🎧","🎮","✨","🌙","🔥","🐾"].includes(m.badge)?m.badge:"");
           this.broadcastUsers();return this.broadcastPresence();
         }
         case "manage":{
@@ -640,7 +691,16 @@ export class Hub extends DurableObject {
           const extra=JSON.parse(row.extra||"{}");
           if(m.action==="edit" && row.user_id===user.id && typeof m.text==="string"&&m.text.trim()){
             row.text=m.text.slice(0,4000);extra.edited=true;
-          }else if(m.action==="pin")extra.pin=!extra.pin;
+          }else if(m.action==="pin"){
+            extra.pin=!extra.pin;
+            if(extra.pin)this.sql.exec("INSERT OR REPLACE INTO pinned VALUES(?,?)",row.channel,row.id);
+            else this.sql.exec("DELETE FROM pinned WHERE mid=?",row.id);
+          }else if(m.action==="vote"&&extra.poll&&Number.isInteger(m.index)&&extra.poll.options[m.index]){
+            extra.poll.votes[user.id]=m.index;
+          }else if(m.action==="attend"&&extra.lobby){
+            const set=new Set(extra.lobby);if(set.has(user.id))set.delete(user.id);else set.add(user.id);
+            extra.lobby=[...set];
+          }
           else if(m.action==="react"&&["❤️","😂","👍","🔥","😮","😢","👏","💯"].includes(m.value)){
             extra.reactions??={};
             if(extra.reactions[user.id]===m.value)delete extra.reactions[user.id];else extra.reactions[user.id]=m.value;
@@ -677,7 +737,8 @@ export class Hub extends DurableObject {
           }
           const ts = Date.now();
           const reply=Number.isSafeInteger(m.reply)&&this.sql.exec("SELECT 1 FROM messages WHERE channel=? AND id=?",ch.id,m.reply).toArray().length?m.reply:null;
-          const extra=JSON.stringify({reply,sticker:!!m.sticker,file:image?String(m.file||"").slice(0,100):"",forward:!!m.forward});
+          const poll=Array.isArray(m.options)&&m.options.length>=2&&m.options.length<=8&&m.options.every(t=>typeof t==="string"&&t.trim()&&t.length<=70)?{options:m.options,votes:{}}:null;
+          const extra=JSON.stringify({poll,lobby:m.lobby?[user.id]:null,circle:!!m.circle&&!!image?.endsWith(".webm"),reply,sticker:!!m.sticker,file:image?String(m.file||"").slice(0,100):"",forward:!!m.forward});
           const id=this.sql.exec("INSERT INTO messages (channel,user_id,text,image,ts,extra) VALUES(?,?,?,?,?,?) RETURNING id",ch.id,user.id,text,image,ts,extra).one().id;
           return this.deliver(ch, { t: "msg", message: { id, channel: ch.id, user_id: user.id, text, image, ts, extra } });
         }
@@ -686,6 +747,7 @@ export class Hub extends DurableObject {
           if (!row) return;
           const ch = this.canUse(user, row.channel);
           if (!ch || row.user_id !== user.id) return;
+          this.sql.exec("DELETE FROM pinned WHERE mid=?",Number(m.id));
           this.sql.exec("DELETE FROM messages WHERE id = ?", Number(m.id));
           return this.deliver(ch, { t: "msg_deleted", id: Number(m.id) });
         }

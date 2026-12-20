@@ -247,3 +247,61 @@ test("Liquid R2: hash, range bounds, membership and budget",async()=>{
  sql.exec("UPDATE files SET size=1900000000");
  assert.equal((await put()).status,413);
 });
+async function versionOne(){
+  const data=await fixture(),{hub,a,b,sql}=data;
+  const sockets=[a,b].map((u,i)=>{
+    u.handle="u"+i;
+    sql.exec("UPDATE users SET handle=? WHERE id=?",u.handle,u.id);
+    let state={user:u,loginHash:id([one,two][i]),groups:true,privateMedia:true};
+    return {log:[],deserializeAttachment:()=>structuredClone(state),serializeAttachment:s=>{state=structuredClone(s);},send(m){this.log.push(JSON.parse(m));}};
+  });
+  hub.ctx.getWebSockets=()=>sockets;
+  let alarm=null;
+  hub.ctx.storage.getAlarm=async()=>alarm;
+  hub.ctx.storage.setAlarm=async n=>{alarm=n;};
+  return {...data,sockets,post:(n,m)=>hub.webSocketMessage(sockets[n],JSON.stringify(m))};
+}
+test("scheduled messages survive disconnect and fire only once",async()=>{
+ const {hub,sql,ch,post}=await versionOne();
+ await post(0,{t:"plan",channel:ch,due:Date.now()+60000,text:"later"});
+ assert.equal(sql.exec("SELECT count(*) n FROM scheduled").one().n,1);
+ hub.ctx.getWebSockets=()=>[];
+ sql.exec("UPDATE scheduled SET due=1");
+ await hub.alarm();await hub.alarm();
+ assert.equal(sql.exec("SELECT count(*) n FROM messages WHERE text='later'").one().n,1);
+});
+test("scheduled sends honour membership, cancellation and revoked keys",async()=>{
+ for(const why of ["cancel","unfriend","revoked"]){
+ const {hub,sql,keys,ch,post}=await versionOne();
+ await post(0,{t:"plan",channel:ch,due:Date.now()+60000,text:"private"});
+ if(why==="cancel")await post(0,{t:"plan",cancel:1});
+ if(why==="unfriend")sql.exec("DELETE FROM friends");
+ if(why==="revoked")keys[id(one)].revoked=true;
+ hub.ctx.getWebSockets=()=>[];sql.exec("UPDATE scheduled SET due=1");
+ await hub.alarm();
+ assert.equal(sql.exec("SELECT count(*) n FROM messages WHERE text='private'").one().n,0);
+ assert.equal(sql.exec("SELECT count(*) n FROM scheduled").one().n,0);
+ }
+});
+test("poll, change vote, pin list and lobby membership",async()=>{
+ const {post,ch,sockets,b}=await versionOne();
+ const last=t=>sockets[1].log.findLast(e=>e.t===t);
+ await post(0,{t:"send",text:"When?",options:["Today","Tomorrow"],channel:ch});
+ const mid=last("msg").message.id;
+ for(const index of [0,1])await post(1,{t:"change",action:"vote",index,id:mid});
+ await post(0,{t:"change",action:"pin",id:mid});await post(1,{t:"pins",channel:ch});
+ assert.deepEqual(JSON.parse(last("pins").rows[0].extra).poll.votes,{[b.id]:1});
+ await post(0,{t:"send",channel:ch,lobby:true,text:"Play"});
+ await post(1,{t:"change",action:"attend",id:last("msg").message.id});
+ assert.ok(JSON.parse(last("changed").message.extra).lobby.includes(b.id));
+});
+test("soundboard and shared annotations stay in the call",async()=>{
+ const {ch,post,sockets}=await versionOne();
+ const assign=(s,r)=>s.serializeAttachment({...s.deserializeAttachment(),room:r});
+ assign(sockets[0],ch);
+ await post(0,{t:"call_event",effect:"bell"});
+ assert.equal(sockets[1].log.length,0);
+ assign(sockets[1],ch);
+ await post(0,{t:"call_event",points:[0,.5,.5,1]});
+ assert.equal(sockets[1].log.at(-1).t,"call_event");
+});

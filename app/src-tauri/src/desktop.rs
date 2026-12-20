@@ -58,6 +58,8 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
                 if TRAY.load(Ordering::Relaxed) {
                     api.prevent_close();
                     let _ = window.hide();
+                } else if let Some(mini) = window.app_handle().get_webview_window("mini") {
+                    let _ = mini.destroy();
                 }
             }
         });
@@ -232,4 +234,25 @@ pub fn save_media(data: String, ext: String) -> Result<String, String> {
     f.write_all(&b).map_err(|_| "disk")?;
     let (_, path) = f.keep().map_err(|_| "save")?;
     Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn mini_call(app: AppHandle, open: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("mini") {
+        if open {
+            let _ = win.show();
+            let _ = win.set_focus();
+        } else {
+            let _ = win.destroy();
+        }
+    } else if open {
+        tauri::WebviewWindowBuilder::new(&app, "mini", tauri::WebviewUrl::App("mini.html".into()))
+            .title("Zareg")
+            .inner_size(350., 138.)
+            .always_on_top(true)
+            .resizable(false)
+            .build()
+            .map_err(|_| "Не удалось открыть мини-окно")?;
+    }
+    Ok(())
 }

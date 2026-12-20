@@ -4,23 +4,49 @@ const PREFIX: &str = "dpapi:v1:";
 
 #[cfg(windows)]
 fn transform(data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
-    use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
     use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
     fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
-        CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr() as *mut u8 }
+        CRYPT_INTEGER_BLOB {
+            cbData: bytes.len() as u32,
+            pbData: bytes.as_ptr() as *mut u8,
+        }
     }
-    if data.is_empty() || data.len() > 8192 { return Err("Invalid credential length".into()); }
+    if data.is_empty() || data.len() > 2_500_000 {
+        return Err("Invalid credential length".into());
+    }
     let input = blob(data);
     let entropy = blob(env!("CARGO_PKG_NAME").as_bytes());
-    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    let mut out = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
     // Input buffers live through the synchronous call. Windows owns the output until LocalFree.
     unsafe {
         let ok = if encrypt {
-            CryptProtectData(&input, null(), &entropy, null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+            CryptProtectData(
+                &input,
+                null(),
+                &entropy,
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
         } else {
-            CryptUnprotectData(&input, null_mut(), &entropy, null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+            CryptUnprotectData(
+                &input,
+                null_mut(),
+                &entropy,
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
         };
-        if ok == 0 || out.pbData.is_null() { return Err("Windows не удалось обработать ключ".into()); }
+        if ok == 0 || out.pbData.is_null() {
+            return Err("Windows не удалось обработать ключ".into());
+        }
         let result = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
         LocalFree(out.pbData.cast());
         Ok(result)
@@ -31,7 +57,10 @@ fn transform(_: &[u8], _: bool) -> Result<Vec<u8>, String> {
     Err("Хранилище ключей требует Windows".into())
 }
 pub fn seal(raw: &str) -> Result<String, String> {
-    Ok(format!("{PREFIX}{}", STANDARD.encode(transform(raw.as_bytes(), true)?)))
+    Ok(format!(
+        "{PREFIX}{}",
+        STANDARD.encode(transform(raw.as_bytes(), true)?)
+    ))
 }
 pub fn open(value: &str) -> Result<String, String> {
     let encoded = value.strip_prefix(PREFIX).ok_or("Неверный формат ключа")?;
@@ -45,4 +74,19 @@ fn roundtrip() {
     assert!(!sealed.contains("test-secret"));
     assert_eq!(open(&sealed).unwrap(), "test-secret");
     assert!(open("dpapi:v1:AAAA").is_err());
+}
+
+#[tauri::command]
+pub fn cache_seal(raw: String) -> Result<String, String> {
+    if raw.len() > 2_000_000 {
+        return Err("cache length".into());
+    }
+    seal(&format!("history:{raw}"))
+}
+#[tauri::command]
+pub fn cache_open(cipher: String) -> Result<String, String> {
+    open(&cipher)?
+        .strip_prefix("history:")
+        .map(String::from)
+        .ok_or("cache".into())
 }

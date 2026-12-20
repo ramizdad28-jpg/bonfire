@@ -5,6 +5,7 @@
 
 mod vault;
 mod desktop;
+mod activity;
 mod microphone;
 use serde::Serialize;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -259,9 +260,11 @@ fn main() {
             let vk = app.state::<Ptt>().vk.clone();
             ptt_thread(app.handle().clone(), vk);
             desktop::setup(app)?;
+            activity::start();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![desktop::tray_mode,desktop::startup,desktop::notify_desktop,desktop::media_bytes,desktop::save_media,microphone::reset_microphone_permission, protect_login, restore_login, relay, set_ptt, server, version, open_url, check_update, install_update])
-        .run(tauri::generate_context!())
-        .expect("не удалось запустить Zareg");
+        .invoke_handler(tauri::generate_handler![desktop::mini_call,vault::cache_seal,vault::cache_open,activity::playing,activity::duck_music,desktop::tray_mode,desktop::startup,desktop::notify_desktop,desktop::media_bytes,desktop::save_media,microphone::reset_microphone_permission, protect_login, restore_login, relay, set_ptt, server, version, open_url, check_update, install_update])
+        .build(tauri::generate_context!())
+        .expect("не удалось запустить Zareg")
+        .run(|_,event|if matches!(event, tauri::RunEvent::Exit){activity::shutdown()});
 }
