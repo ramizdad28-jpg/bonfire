@@ -3,43 +3,43 @@
 :root.light{--ink:#14213a;--dim:#50617b;--glass:#ffffffa8;--solid:#edf3ff;--rim:#33436628;--wash:#6588ae16;--base:#e4ecfa;--glow:#9686ed40;--aura:#53e0ca55}
 body,#app{color:var(--ink);--text:var(--ink);--text2:var(--ink);--muted:var(--dim);--accent:var(--tint);--bg0:var(--base);--bg1:var(--solid);--bg2:var(--solid);--bg3:var(--wash);--bg4:var(--wash);--line:var(--rim);--line2:var(--rim);background:var(--base)}
 #app{background:radial-gradient(ellipse at 2% 12%,var(--glow),transparent 56%),radial-gradient(ellipse at 96% 103%,var(--aura),transparent 60%),var(--base)}
-#app .titlebar{height:60px;background:none;padding:0 12px 0 22px;gap:6px}
-#app .brand{font-size:20px;letter-spacing:-.7px;margin:0 14px 0 3px}
+#app .titlebar{height:48px;background:none;padding:0 10px 0 16px;gap:5px}
+#app .brand{font-size:18px;letter-spacing:-.7px;margin:0 14px 0 3px}
 #serverName{color:var(--dim);font-size:12px}
 #news{background:var(--wash);border:1px solid var(--rim);margin-right:7px}
 #updateBadge{margin:0 12px 0 0;background:none;padding:0}
 #updateBtn,#app .primary,#app #call:not(.danger),#app .composer .accent{background:var(--tint);color:#08241f;font-weight:700;border-radius:22px;border:1px solid #fff4}
 #updateBtn{font-size:14px;padding:10px 19px;min-width:166px;box-shadow:0 4px 22px color-mix(in srgb,var(--tint) 25%,transparent)}
-#app .main{gap:12px;padding:0 14px 14px;background:none}
+#app .main{gap:9px;padding:0 10px 10px;background:none}
 #app .rooms,#app .chat,#app .card,#app .people,#app .popover,#app .composer,#app #ringBox{background:var(--glass);border-radius:26px;border:1px solid var(--rim);backdrop-filter:blur(24px) saturate(138%);box-shadow:inset 0 1px 0 #ffffff17,0 12px 36px #070d1d1c;color:var(--ink)}
-#app .rooms{width:274px;padding:12px 8px 0}
+#app .rooms{width:242px;padding:8px 7px 0}
 #app .chat{overflow:hidden;background:linear-gradient(133deg,#ffffff06,#ffffff02),var(--glass)}
-#app .chat-head{background:transparent;padding:0 20px;min-height:64px;border-bottom:1px solid var(--rim);gap:8px}
+#app .chat-head{background:transparent;padding:0 14px;height:52px;min-height:52px;border-bottom:1px solid var(--rim);gap:8px}
 #app .chat-head .title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:20px}
 #app .search{background:var(--wash);width:clamp(110px,13vw,200px)}
 #app .chan,#app .icon,#app .pill,#app .muted,#app label,#app .tiny,#app .win,#app .msg .when,#app .section,#app .typing{color:var(--dim)}
-#app .chan{padding:10px 13px;margin:2px 0;border-radius:16px;font-weight:500;min-height:42px}
+#app .chan{padding:6px 10px;margin:1px 0;border-radius:12px;font-weight:500;min-height:36px;gap:9px}
 #app .chan:hover,#app .pill:hover,#app .icon:hover,.shelf button:hover{background:var(--rim);color:var(--ink)}
 #app .chan.active{background:color-mix(in srgb,var(--tint) 14%,transparent);box-shadow:inset 0 0 0 1px var(--rim);color:var(--ink)}
 #app .chan.action{font-size:14px;color:var(--ink)}
 #app #newChat{background:var(--wash);border:1px solid var(--rim)}
 #app .section{font-size:11px;text-transform:uppercase;letter-spacing:1.6px}
 #app .me,#app .voice-status,#app .login{background:transparent}
-.shelf{display:flex;justify-content:space-between;margin:9px 3px;padding:10px 0;border-block:1px solid var(--rim)}
-.shelf button{font-size:12px;color:var(--dim);border:0;background:none;border-radius:14px;padding:7px}
-#app .messages{padding:22px max(26px,calc((100% - 780px)/2));gap:7px}
-#app .msg{max-width:85%;align-self:flex-start;border-radius:20px}
+.shelf{display:flex;justify-content:space-between;margin:6px 2px;padding:5px 0;border-block:1px solid var(--rim)}
+.shelf button{font-size:12px;color:var(--dim);border:0;background:none;border-radius:14px;padding:5px}
+#app .messages{padding:10px max(16px,calc((100% - 1080px)/2));gap:5px}
+#app .msg{max-width:85%;align-self:flex-start;gap:8px;border-radius:14px}
 #app .msg:not(.own){padding:0}
-#app .msg:not(.own) .body{background:var(--wash);border:1px solid var(--rim);border-radius:6px 21px 21px 21px;padding:10px 16px}
-#app .msg.own{align-self:flex-end;background:color-mix(in srgb,var(--tint) 16%,var(--glass));border:1px solid var(--rim);border-radius:21px 6px 21px 21px}
+#app .msg:not(.own) .body{background:var(--wash);border:1px solid var(--rim);border-radius:5px 15px 15px 15px;padding:6px 11px}
+#app .msg.own{align-self:flex-end;background:color-mix(in srgb,var(--tint) 16%,var(--glass));border:1px solid var(--rim);border-radius:15px 5px 15px 15px;padding:6px 11px}
 #app .msg .text,#app .title,#app .welcome,#app input,#app select,#app .card,.light #app .chan.active{color:var(--ink)}
-#app .msg .text{line-height:1.48}
+#app .msg .text{font-size:14px;line-height:1.38}
 #app .msg .when{font-size:11px}
-#app .day{font-size:12px;color:var(--dim)}
-#app .composer{width:calc(100% - 42px);max-width:804px;padding:9px 12px;margin:4px auto 19px;background:var(--wash);border-radius:30px}
+#app .day{font-size:11px;color:var(--dim);margin:5px 0}
+#app .composer{width:calc(100% - 28px);max-width:1084px;padding:5px 8px;gap:6px;margin:3px auto 12px;background:var(--wash);border-radius:30px}
 #app .composer input{min-width:30px;background:transparent}
 #app .composer .glyph{font-size:26px}
-#app .composer .accent{width:39px;height:39px}
+#app .composer .accent{width:34px;height:34px}
 #app .card{background:var(--solid);max-height:86vh;overflow:auto;padding:26px;width:min(510px,95vw)}
 #app .card input:not([type=checkbox]),#app select,#app .pill,#app .popover{background:var(--wash);border:1px solid var(--rim);color:var(--ink)}
 #app option,#app .popover,#app .people{background:var(--solid)}
@@ -59,7 +59,7 @@ body,#app{color:var(--ink);--text:var(--ink);--text2:var(--ink);--muted:var(--di
 #app .spoiler{background:var(--dim);color:transparent;border-radius:5px;cursor:pointer}
 #app .spoiler.open{background:var(--wash);color:inherit}
 #app .emoji{font-size:26px;padding:7px;border:0;border-radius:12px;background:var(--wash)}
-#app .msg .react{font-size:13px;padding:3px 8px;margin-top:5px}
+#app .msg .react{font-size:12px;padding:2px 6px;margin:3px 3px 0 0}
 #app .msg .del{display:block;background:var(--solid);color:var(--ink);border-radius:15px;opacity:0}
 #app .msg:hover .del,#app .msg .del:focus{opacity:1}
 #app .avatar img,#app .groupPic img{width:100%;height:100%;object-fit:cover;border-radius:50%}
@@ -81,7 +81,7 @@ body,#app{color:var(--ink);--text:var(--ink);--text2:var(--ink);--muted:var(--di
 #app .people{right:12px}
 #app .msg .text a{color:var(--ink);text-decoration:underline}
 #app .msg .emojiOnly{font-size:52px}
-#app .msg .stamp{font-size:11px;color:var(--dim);margin-top:5px;text-align:right}
+#app .msg .stamp{display:block;font-size:10.5px;line-height:1.25;color:var(--dim);margin-top:3px;text-align:right;white-space:nowrap;user-select:none}
 #app .modal{background:#030b1d66}
 #app #live{padding:6px 12px;background:var(--wash)}
 .lite #app *{backdrop-filter:none!important;animation:none!important;transition:none!important}
@@ -101,9 +101,9 @@ body,#app{color:var(--ink);--text:var(--ink);--text2:var(--ink);--muted:var(--di
 #app .msg .text,#app .chan,#app .card,#app input{font-family:"Segoe UI",sans-serif}
 #app .chan .grow{min-width:0}
 #app .composer .icon{flex-shrink:0}
-#app .titlebar{min-height:60px}
+#app .titlebar{min-height:48px}
 #app .chat-head .title{flex:0 1 auto}
-#app .section{margin-top:16px}
+#app .section{margin-top:5px;padding:10px 12px 4px}
 #app .avatar:has(img){background:none!important}
 #app .card .emoji:hover{background:var(--rim)}
 #app .msg .emojiOnly{animation:hop .28s ease-out}
@@ -117,7 +117,7 @@ body,#app{color:var(--ink);--text:var(--ink);--text2:var(--ink);--muted:var(--di
 #app .card .news-item{border-color:color-mix(in srgb,var(--tint) 78%,var(--ink))}
 #app .card .emoji img{object-fit:contain}
 #app .voice-status:not(.hidden){position:sticky;bottom:64px;background:var(--solid);border:1px solid var(--rim);box-shadow:0 10px 24px #0001}
-#app .me{background:var(--solid);border-radius:16px;margin-bottom:8px}
+#app .me{background:var(--solid);border-radius:14px;margin-bottom:6px;padding:10px 8px;gap:5px}
 #app .card .news-item:last-child{margin-bottom:0}
 #app .msg .del{pointer-events:none}
 #app .msg:hover .del,#app .msg .del:focus{pointer-events:auto}#app #setupForm{width:min(580px,95vw);max-height:92vh;gap:9px;padding:24px 28px}
@@ -143,9 +143,9 @@ body,#app{color:var(--ink);--text:var(--ink);--text2:var(--ink);--muted:var(--di
 @keyframes aurora{from{background-position:0 10%}to{background-position:100% 85%}}
 [data-theme=oled] #app,[data-theme=oled] #app .rooms,[data-theme=oled] #app .chat{background:#000;box-shadow:none}
 .compact #app .rooms{width:225px;padding:4px}
-.compact #app .messages{padding:10px 18px;gap:2px}
+.compact #app .messages{padding:6px 12px;gap:2px}
 .compact #app .chan{padding:5px 9px;min-height:32px}
-.compact #app .msg .body,.compact #app .msg.own{padding:5px 10px}
+.compact #app .msg:not(.own) .body,.compact #app .msg.own{padding:3px 8px}
 .compact #app .chat-head,.compact #app .titlebar{height:48px;min-height:48px}
 .compact #app .composer{padding:5px;margin-bottom:8px}
 .swatches{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
@@ -207,3 +207,65 @@ body,#app{color:var(--ink);--text:var(--ink);--text2:var(--ink);--muted:var(--di
 #app #setupForm input[type=range]{accent-color:var(--tint);padding:0}
 #app #setupForm #firstMode:focus-visible{outline:2px solid var(--tint)}
 @media(max-height:700px){#app #setupForm{padding:14px 22px;gap:6px}#setupForm .audioSetup{gap:6px}}
+
+/* The crop circle is 84% of the stage. Its geometry drives all three images. */
+#avatarCrop{--side:min(350px,calc(100vh - 238px),calc(100vw - 200px));padding:22px 24px;color:var(--ink);background:var(--solid);border:1px solid var(--rim);border-radius:26px;box-shadow:0 24px 80px #04081870;max-height:96vh;user-select:none}
+#avatarCrop::backdrop{background:#03081bb8;backdrop-filter:blur(8px)}
+.lite #avatarCrop::backdrop{backdrop-filter:none}
+#avatarCrop h2{margin:0;font-size:20px;letter-spacing:-.4px}
+#avatarCrop p{font-size:13px;color:var(--dim);margin:7px 0 16px}
+#avatarCrop p:empty{display:none}
+#avatarCrop .cropHead,.cropBody,.cropActions,.cropScale{display:flex;align-items:center;gap:12px}
+.cropHead{justify-content:space-between}
+#avatarCrop .pill{border:1px solid var(--rim);border-radius:20px}
+#avatarCrop .cropBody{gap:20px;justify-content:center}
+#cropStage,.cropSample{position:relative;overflow:hidden;background:#0f1323}
+#cropStage{width:var(--side);height:var(--side);border-radius:18px;cursor:grab;touch-action:none;isolation:isolate}
+#cropStage:active{cursor:grabbing}
+#cropStage:focus-visible{outline:2px solid var(--tint);outline-offset:3px}
+#avatarCrop img{position:absolute;display:block;max-width:none;max-height:none;pointer-events:none}
+.cropMask{position:absolute;inset:8%;border-radius:50%;box-shadow:0 0 0 2px white,0 0 0 999px #030817ab;pointer-events:none}
+#cropStage:active .cropMask{background:repeating-linear-gradient(90deg,transparent 0 calc(100% / 3 - 1px),#ffffff50 calc(100% / 3 - 1px) calc(100% / 3)),repeating-linear-gradient(0deg,transparent 0 calc(100% / 3 - 1px),#ffffff50 calc(100% / 3 - 1px) calc(100% / 3))}
+.cropSamples{display:grid;gap:28px;min-width:90px;color:var(--dim);font-size:12px;text-align:center}
+.cropSample{display:block;width:48px;height:48px;border-radius:50%;margin:0 auto 9px;box-shadow:0 0 0 2px var(--rim)}
+.cropSamples div+div .cropSample{width:32px;height:32px}
+.cropScale{margin:17px 0}
+#avatarCrop .cropScale .pill{width:30px;height:30px;font-size:19px;padding:0;line-height:1}
+#cropZoom{flex:1;accent-color:var(--tint);min-width:0;cursor:pointer}
+#cropPercent{min-width:42px;text-align:right;font-size:13px;font-variant-numeric:tabular-nums;color:var(--dim)}
+#avatarCrop .cropActions{justify-content:flex-end;gap:9px}
+#avatarCrop .cropActions button{padding:10px 20px;font-size:14px}
+#avatarCrop button:disabled{opacity:.55;cursor:wait}
+#avatarCrop #cropNotice{max-width:435px}
+#app #firstPic:has(img){display:flex;align-items:center;gap:12px;justify-content:center;padding:5px 12px}
+#firstPic img{border-radius:50%;width:40px;height:40px;object-fit:cover}
+#app .msg .text .stamp{display:inline-block;margin:0 0 0 9px;vertical-align:baseline}
+#app .msg .who{font-size:12px}
+#app .msg .avatar img{margin:0;border:0}
+#app .msg .del{top:50%;translate:0 -50%}
+#app .msg:not(.own) .del{left:100%;right:auto;margin-left:5px}
+#app .msg.actionTarget.own,#app .msg.actionTarget:not(.own) .body{box-shadow:0 0 0 1px color-mix(in srgb,var(--tint) 62%,transparent)}
+#app .composer .icon:not(.accent){width:30px;height:30px}
+#app .composer #msgInput{font-size:14px}
+#app .chat-head .pill,#app .titlebar #news{padding:6px 11px}
+#app .chat-head .title{font-size:15px}
+#app .chat-head .search input{padding:5px 0}
+#app .me .icon{width:28px;height:30px;flex-shrink:0}
+#app .me .name{font-size:13px}
+#app .me .tiny{font-size:10.5px}
+#app .shelf button{font-size:11px}
+#app .typing{padding:0 5px;min-height:14px;height:14px;width:calc(100% - 28px);max-width:1084px}
+#app .rooms,#app .chat{border-radius:20px}
+#app .msg .body{overflow-wrap:anywhere}
+#actionPop{position:fixed;z-index:92;display:flex;flex-direction:column;gap:5px;width:min(272px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:auto;border:1px solid var(--rim);border-radius:17px;padding:7px;color:var(--ink);background:var(--solid);box-shadow:0 8px 26px #0004,0 1px 3px #0002}
+#actionPop.above{flex-direction:column-reverse}
+#actionPop .quickReactions{display:grid;grid-template-columns:repeat(8,1fr);background:var(--wash);border-radius:10px}
+#app #actionPop .emoji{padding:0;height:33px;min-width:0;font-size:19px;border-radius:9px;background:none}
+#actionPop .messageCommands{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px}
+#app #actionPop .pill{color:var(--ink);background:transparent;padding:7px 9px;font-size:12px;font-weight:500;border:0;border-radius:9px;text-align:left;white-space:nowrap}
+#app #actionPop .pill:last-child:nth-child(odd){grid-column:span 2}
+#app #actionPop .pill.danger{color:#ff8792;background:#fc5e7012}
+.light #app #actionPop .pill.danger{color:#b12a39}
+#app #actionPop button:is(:hover,:focus-visible){background:var(--rim)}
+#app #actionPop .emoji:hover{transform:scale(1.13)}
+#app #actionPop .pill.danger:hover{background:#ff60702b}

@@ -1,4 +1,6 @@
 import { Relay } from "./relay.js";
+import { cropAvatar } from "./avatar.js";
+import { callCue, rate as cueRate } from "./call-cues.js";
 import { Voice } from "./voice.js";
 
 // ---------- окружение ----------
@@ -156,37 +158,39 @@ async function sfx(kind) {
 // Schedule a finite phrase in Web Audio so a minimized window needs no timer to repeat it.
 let ringing=null, sample=null;
 function playChime(incoming, seconds) {
-  const ctx=new AudioContext(), gain=ctx.createGain();
-  let stopped=false;
-  const stop=()=>{if(stopped)return;stopped=true;gain.disconnect();ctx.close().catch(()=>{});};
-  gain.gain.value=0.16*Math.max(0,Math.min(1,prefs.soundVol??0.8));
-  gain.connect(ctx.destination);
+  const ctx=new AudioContext(), gain=ctx.createGain(), player=ctx.createBufferSource();
+  let stopped=false, started=false, timer;
+  const stop=()=>{
+    if(stopped)return;
+    stopped=true;clearTimeout(timer);
+    if(started&&ctx.state==="running"){
+      gain.gain.setTargetAtTime(0,ctx.currentTime,.008);
+      player.stop(ctx.currentTime+.04);
+    }
+    setTimeout(()=>{gain.disconnect();ctx.close().catch(()=>{});},50);
+  };
+  gain.gain.value=Math.max(0,Math.min(1,prefs.soundVol??.8));
+  player.connect(gain);gain.connect(ctx.destination);
   const out=prefs.voice?.outputId;
   (async()=>{
     if(out && out!=="default" && ctx.setSinkId)try{await ctx.setSinkId(out);}catch{}
     if(stopped)return;
     if(ctx.state==="suspended")await ctx.resume();
     if(stopped)return;
-    const phrase=incoming ? [[587,0],[740,.16],[880,.32],[1175,.55],[880,.82]] : [[440,0],[554,.25]];
-    const start=ctx.currentTime+.03;
-    for(let i=0;i<seconds;i+=2.6){
-      for(const [hz,delay] of phrase){
-        const osc=ctx.createOscillator(), env=ctx.createGain(), t=start+i+delay;
-        osc.frequency.value=hz;
-        env.gain.setValueAtTime(.0001,t);
-        env.gain.exponentialRampToValueAtTime(.88,t+.025);
-        env.gain.exponentialRampToValueAtTime(.0001,t+.48);
-        osc.connect(env);env.connect(gain);osc.start(t);osc.stop(t+.5);
-      }
-    }
+    const cue=callCue(incoming);
+    const audio=ctx.createBuffer(2,cue.left.length,cueRate);
+    audio.copyToChannel(cue.left,0);audio.copyToChannel(cue.right,1);
+    player.buffer=audio;
+    player.loop=seconds>cue.duration;
+    player.start();started=true;
+    timer=setTimeout(stop,seconds*1000);
   })().catch(()=>{if(!stopped)toast("Не слышно звонка? Проверь вывод звука в настройках.");stop();});
-  const timer=setTimeout(stop,seconds*1000+100);
-  return ()=>{clearTimeout(timer);stop();};
+  return stop;
 }
-function previewChime(){
+function previewChime(incoming=true){
   if(prefs.deaf)return toast("Сначала включи звук внизу окна.");
   if(ringing)return;
-  sample?.();sample=playChime(true,1.6);
+  sample?.();sample=playChime(incoming,callCue(incoming).duration);
 }
 function endRing(){
   if(!ringing)return;
@@ -353,8 +357,11 @@ $("firstTone").onclick=async()=>{
   }catch{$("firstHelp").textContent="Не удалось проиграть звук. Выбери другое устройство.";ctx.close().catch(()=>{});}
 };
 $("firstPic").onclick=()=>picker("image/*",async f=>{
-  firstAvatar=await decorative(f,240,524288);
-  $("firstPic").textContent="✓ Аватар выбран · заменить";
+  const file=await cropAvatar(f);
+  if(!file || $("setup").classList.contains("hidden"))return;
+  const preview=await avatarPreview(file);
+  firstAvatar=file;
+  $("firstPic").replaceChildren(preview,"Заменить аватар");
 });
 $("setupForm").onsubmit=e=>{
   e.preventDefault();
@@ -393,7 +400,7 @@ function showSetup(){
 }
 addEventListener("pagehide",finishFirst);
 function showLogin(err) {
-  finishFirst();firstAvatar=null;
+  finishFirst();firstAvatar=null;$("firstPic").textContent="+ Выбрать аватар";
   $("setup").classList.add("hidden");
   $("login").classList.remove("hidden");
   $("main").classList.add("hidden");
@@ -1026,10 +1033,12 @@ function renderMessages(scroll) {
   box.replaceChildren();
   cacheLater();
   const list = (S.msgs.get(S.text) || []).filter(m=>!opt("hidden",m.id));
+  const active=$("actionPop")?.dataset.message;
+  if(active&&!list.some(m=>String(m.id)===active))closeActions();
   const pin=list.filter(x=>meta(x).pin).at(-1);
   $("pinned").classList.toggle("hidden",!pin);
   $("pinned").replaceChildren();
-  if(pin)$("pinned").append(btn("📌 "+iconText(pin).slice(0,55),()=>actions(pin)));
+  if(pin)$("pinned").append(btn("📌 "+iconText(pin).slice(0,55),e=>actions(pin,e)));
   markRead();
   if(!ch || !list.length) {
     const welcome=el("div",{class:"welcome"},
@@ -1047,13 +1056,13 @@ function renderMessages(scroll) {
     if (!prev || fmtDay(prev.ts) !== fmtDay(m.ts)) box.append(el("div", { class: "day" }, fmtDay(m.ts)));
     const cont = prev && prev.user_id === m.user_id && m.ts - prev.ts < 5 * 60000 && fmtDay(prev.ts) === fmtDay(m.ts);
     const u = user(m.user_id);
-    const canDel = m.user_id === S.me?.id;
+
     const isNew = Date.now() - (S.fresh.get("m" + m.id) || 0) < 600;
-    box.append(el("div", { oncontextmenu:e=>{e.preventDefault();actions(m);}, class: `msg ${m.user_id===S.me?.id?"own":""} ${cont ? "cont" : ""} ${isNew ? (m.user_id === S.me?.id ? "new mine" : "new") : ""}` }, avatar(u),
+    box.append(el("div", { oncontextmenu:e=>{e.preventDefault();actions(m,e);}, class: `msg ${active===String(m.id)?"actionTarget":""} ${m.user_id===S.me?.id?"own":""} ${cont ? "cont" : ""} ${isNew ? (m.user_id === S.me?.id ? "new mine" : "new") : ""}` }, avatar(u),
       el("div", { class: "body" },
         cont ? null : el("div", { class: "head" }, el("span", { class: "who", style: `color:${u.color}` }, u.name)),
         ...messageParts(m)),
-      btn("•••",()=>actions(m),"del")));
+      btn("•••",e=>actions(m,e),"del")));
     prev = m;
   }
   if (scroll === "bottom" || (scroll === "auto" && atBottom)) box.scrollTop = box.scrollHeight;
@@ -1074,6 +1083,7 @@ function lightbox(src) {
 }
 
 function openText(id) {
+  closeActions();
   if(!permitted(id))return; toggleFriends(false); if(S.text!==id){discardRec();cancelCompose();draft();$("msgInput").value=local().drafts?.[id]||"";}
   S.text = id;appearance();const panel=document.querySelector(".chat");panel.classList.remove("switch");void panel.offsetWidth;panel.classList.add("switch");
   prefs.channel = id; savePrefs();
@@ -1202,10 +1212,12 @@ function friendPop(uid, e) {
 }
 
 function openModal(card) {
+  closeActions();
   $("modalBody").replaceWith(Object.assign(card, { id: "modalBody" }));
   $("modal").classList.remove("hidden");
 }
 function closeModal() {
+  closeActions();
   circleStop?.();
   if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;}
   sample?.();
@@ -1369,7 +1381,7 @@ async function openSettings() {
     el("div", { class: "seg" }, modeBtns), pttRow, vadRow,
     check("noiseSuppression", "Шумоподавление"), check("echoCancellation", "Убирать эхо"), check("autoGainControl", "Выравнивать громкость микрофона"),
     el("h2", {}, "Звуки"),
-    el("div",{class:"row"},pref("ringtone","Рингтон звонков"),el("button",{class:"pill",onclick:previewChime},"Послушать")),
+    el("div",{class:"row"},pref("ringtone","Рингтон звонков"),btn("▶ Входящий",()=>previewChime(true)),btn("▶ Исходящий",()=>previewChime(false))),
     pref("sounds", "Звуки входа, микрофона и показа экрана"),
     el("label", {}, "Громкость звуков", el("input", { type: "range", min: 10, max: 150, value: Math.round(prefs.soundVol * 100),
       style: "width:100%;accent-color:var(--accent);padding:0", oninput: (e) => { prefs.soundVol = e.target.value / 100; savePrefs(); },
@@ -1467,7 +1479,9 @@ function networkRequired(){
 $("news").onclick=()=>sheet("Что нового",...[
  ["Первый вход","Имя, аватар и звук в одном окне. Скажи пару слов, проверь наушники или настрой позже."],
  ["Компания","Кружочки, опросы, отложенные сообщения, лобби и наборы стикеров через кнопку +."],
- ["Звонки","Камера, рисунки поверх демонстрации, панель звуков и компактное окно разговора."],
+ ["Звонки","Фирменная мелодия входящего звонка и отдельный сигнал ожидания. Послушай оба в настройках."],
+ ["Аватар","Перетащи фото внутри круглой рамки и проверь, как оно выглядит в чате."],
+ ["Видеосвязь","Камера, рисунки поверх демонстрации, панель звуков и компактное окно разговора."],
  ["1.0.0   ·   Liquid","Шесть тем, стеклянные панели и свои обои. Примерь оформление в настройках."],
  ["Переписка","Правой кнопкой по сообщению можно ответить, отредактировать его или оставить реакцию. Кнопка ☺ открывает эмодзи и стикеры."],
  ["Голос и файлы","Нажми микрофон, запиши голосовое и проверь запись перед отправкой. В меню чата появилась галерея."],
@@ -1538,16 +1552,43 @@ function customize(){
  note("Ctrl + Shift + M — микрофон, Ctrl + Shift + D — звук, пока окно активно."),
  btn("Очистить кеш вложений",()=>{clearMedia();toast("Кеш очищен");}));
 }
+async function avatarPreview(file){
+ return el("img",{src:"data:"+file.type+";base64,"+await encode(file),alt:"Выбранный аватар"});
+}
 function profileCard(){
  const u=user(S.me.id),bio=el("input",{value:u.bio||"",placeholder:"О себе",maxlength:160}),color=el("input",{type:"color",value:u.color});
  const hidden=el("input",{type:"checkbox",checked:!!u.hidden});
  const files={pic:u.pic,banner:u.banner};
  const frame=el("select",{},...Object.entries({"":"Без рамки",glow:"Свечение",orbit:"Орбита",ice:"Лёд"}).map(([value,label])=>el("option",{value,selected:value===u.frame},label)));
  const badge=el("select",{},...["","🎧","🎮","✨","🌙","🔥","🐾"].map(value=>el("option",{value,selected:value===u.badge},value||"Без значка")));
- const photo=(k,t)=>btn(t,e=>picker("image/*",async file=>{files[k]=await uploadAsset(await decorative(file,k==="pic"?240:800,524288));e.target.textContent="✓ "+t;}));
- sheet("Мой профиль",u.banner?photoView(u.banner,"cover"):null,wrap(avatar(u),el("strong",{},u.name),"@"+u.handle),bio,
- el("label",{},"Цвет имени",color),wrap(photo("pic","Аватар"),photo("banner","Баннер")),wrap(frame,badge),wrap(hidden,"Невидимый вне звонка"),
- btn("Сохранить",()=>{if(networkRequired()){send({t:"card",...files,frame:frame.value,badge:badge.value,bio:bio.value,color:color.value,hidden:hidden.checked});closeModal();}},"primary"));
+ const face=avatar(u);
+ let pic=null;
+ const change=btn("Аватар",()=>picker("image/*",async file=>{
+   const selected=await cropAvatar(file);
+   if(!selected||!face.isConnected)return;
+   const preview=await avatarPreview(selected);
+   pic=selected;
+   const mark=face.querySelector(".mark");
+   face.replaceChildren(preview);
+   if(mark)face.append(mark);
+   change.textContent="Заменить аватар";
+ }));
+ const banner=btn("Баннер",()=>picker("image/*",async file=>{
+   files.banner=await uploadAsset(await decorative(file,800,524288));banner.textContent="✓ Баннер";
+ }));
+ const save=btn("Сохранить",async()=>{
+   if(!networkRequired()||save.disabled)return;
+   save.disabled=change.disabled=banner.disabled=true;
+   try{
+     if(pic)files.pic=await uploadAsset(pic);
+     if(!save.isConnected||u.id!==S.me?.id||!networkRequired())return;
+     send({t:"card",...files,frame:frame.value,badge:badge.value,bio:bio.value,color:color.value,hidden:hidden.checked});
+     closeModal();
+   }catch(e){toast(String(e));}
+   finally{save.disabled=change.disabled=banner.disabled=false;}
+ },"primary");
+ sheet("Мой профиль",u.banner?photoView(u.banner,"cover"):null,wrap(face,el("strong",{},u.name),"@"+u.handle),bio,
+ el("label",{},"Цвет имени",color),wrap(change,banner),wrap(frame,badge),wrap(hidden,"Невидимый вне звонка"),save);
 }
 function chatMenu(){
  const id=S.text,g=group(id),items=S.msgs.get(id)||[];
@@ -1556,7 +1597,16 @@ function chatMenu(){
  btn("Галерея",()=>sheet("Вложения в загруженной истории",...items.filter(m=>m.image).map(m=>tile(mediaNode(m),fmtDay(m.ts))),note("Более ранние файлы появятся после загрузки истории.")))];
  if(g&&g.owner===S.me.id){
   const manage=obj=>{if(networkRequired()){send({t:"manage",channel:id,...obj});closeModal();}};
-  controls.push(btn("Аватар группы",()=>picker("image/*",async f=>manage({pic:await uploadAsset(await shrink(f,240,true))}))),
+  const groupPic=btn("Аватар группы",()=>picker("image/*",async file=>{
+    const pic=await cropAvatar(file);
+    if(!pic||!groupPic.isConnected||!networkRequired())return;
+    groupPic.disabled=true;
+    try{
+      const path=await uploadAsset(pic);
+      if(groupPic.isConnected&&S.text===id)manage({pic:path});
+    }finally{groupPic.disabled=false;}
+  }));
+  controls.push(groupPic,
     ...g.members.filter(k=>k!==S.me.id).map(k=>tile(user(k).name,btn("Убрать",()=>{if(confirm("Убрать участника из группы?"))manage({remove:k});}))),
     ...friends().filter(u=>!g.members.includes(u.id)).map(u=>tile(u.name,btn("Добавить",()=>manage({add:u.id})))));
  }else if(!g){const u=user(dmOther(id));controls.unshift(u.banner?photoView(u.banner,"cover"):null,wrap(avatar(u),"@"+u.handle),note(u.bio||""));}
@@ -1636,10 +1686,32 @@ function post(payload){
  }else send({t:"send",channel:S.text,reply:compose?.m.id,...payload});
  cancelCompose();$("msgInput").value="";draft();
 }
-function actions(m){
+function closeActions(){
+ const pop=$("actionPop");
+ if(!pop)return;
+ pop.remove();
+ document.querySelector(".msg.actionTarget")?.classList.remove("actionTarget");
+}
+addEventListener("pointerdown",e=>{if(!e.target.closest?.("#actionPop"))closeActions();},true);
+addEventListener("focusin",e=>{if(!e.target.closest?.("#actionPop"))closeActions();});
+addEventListener("resize",()=>{
+ const pop=$("actionPop");
+ if(pop)positionActions(pop,document.querySelector(".msg.actionTarget")||$("pinned"));
+});
+addEventListener("blur",closeActions);
+$("messages").addEventListener("scroll",closeActions);
+function actions(m,event){
+ const target=event.currentTarget, row=target.closest(".msg");
+ const bounds=(row||target).getBoundingClientRect();
+ const keyboard=event.clientX===0&&event.clientY===0;
+ const x=keyboard?bounds.left+bounds.width/2:event.clientX;
+ const y=keyboard?bounds.top+bounds.height/2:event.clientY;
+ closePop();closeModal();
+ row?.classList.add("actionTarget");
  const mine=m.user_id===S.me.id,ex=meta(m);
  const change=(action,value)=>{if(networkRequired())send({t:"change",id:m.id,action,value});closeModal();};
- sheet("Сообщение",note(iconText(m).slice(0,100)),wrap(...emojis.slice(0,8).map(e=>btn(e,()=>change("react",e),"emoji"))),wrap(
+ const reactions=el("div",{class:"quickReactions"},...emojis.slice(0,8).map(e=>btn(e,()=>change("react",e),"emoji")));
+ const commands=el("div",{class:"messageCommands"},
  btn("Ответить",()=>prep("reply",m)),mine&&m.text?btn("Изменить",()=>prep("edit",m)):null,
  btn(ex.pin?"Открепить":"Закрепить",()=>change("pin")),btn("★ Избранное",()=>favorite(m)),
  btn("Переслать",()=>sheet("Кому переслать?",...conversations().map(id=>btn(titleOf(id),async()=>{
@@ -1654,16 +1726,36 @@ function actions(m){
    }catch(e){toast(String(e));}
  }):null,
  btn("Скрыть у меня",()=>flip("hidden",m.id)),
- mine?btn("Удалить у всех",()=>{if(confirm("Удалить сообщение у всех?"))send({t:"delete_msg",id:m.id});closeModal();},"pill danger"):null));
+ mine?btn("Удалить у всех",()=>{if(confirm("Удалить сообщение у всех?"))send({t:"delete_msg",id:m.id});closeModal();},"pill danger"):null);
+ const pop=el("div",{id:"actionPop","data-message":m.id,role:"group","aria-label":"Действия с сообщением"},reactions,commands);
+ pop.addEventListener("click",e=>{if(e.target.closest("button"))closeActions();},true);
+ pop.addEventListener("contextmenu",e=>e.preventDefault());
+ $("app").append(pop);
+ positionActions(pop,row||target,bounds,x,y);
+ if(keyboard)commands.firstElementChild.focus({preventScroll:true});
+}
+function positionActions(pop,target,bounds=target.getBoundingClientRect(),x=bounds.left+bounds.width/2,y=bounds.top+bounds.height/2){
+ const w=pop.offsetWidth,h=pop.offsetHeight,edge=6;
+ const clamp=(n,max)=>Math.max(edge,Math.min(n,max-edge));
+ const top=Math.max(bounds.top,y-44),bottom=Math.min(bounds.bottom,y+44);
+ const above=bottom+h+edge*2>innerHeight && top>innerHeight-bottom;
+ pop.classList.toggle("above",above);
+ pop.style.left=clamp(x-w/2,innerWidth-w)+"px";
+ pop.style.top=clamp(above?top-h-edge:bottom+edge,innerHeight-h)+"px";
 }
 function messageParts(m){
  const ex=meta(m),parent=ex.reply&&S.msgs.get(m.channel)?.find(x=>x.id===ex.reply);
  const counts={};for(const e of Object.values(ex.reactions||{}))counts[e]=(counts[e]||0)+1;
  const read=[...(seenBy.get(m.channel)||new Map())].some(([uid,id])=>uid!==S.me.id&&id>=m.id);
+ const stamp=el("span",{class:"stamp"},ex.pin?"📌 ":"",ex.edited?"изменено · ":"",fmtTime(m.ts),m.user_id===S.me.id?(read?"  ✓✓":"  ✓"):"");
+ const text=m.text?el("div",{class:ex.sticker?"emojiOnly":"text"},rich(m.text)):null;
+ const link=m.text?linkCard(m.text):null, interactive=interaction(m,ex);
+ const inline=text&&!m.image&&!ex.sticker&&!link&&!interactive;
+ if(inline)text.append(stamp);
  return [ex.forward?el("small",{},"Переслано"):null,ex.reply?el("span",{class:"quote"},parent?user(parent.user_id).name+" · "+iconText(parent):"Ответ на сообщение"):null,
- m.text?el("div",{class:ex.sticker?"emojiOnly":"text"},rich(m.text)):null,m.text?linkCard(m.text):null,interaction(m,ex),m.image?mediaNode(m):null,
+ text,link,interactive,m.image?mediaNode(m):null,
  ...Object.entries(counts).map(([e,n])=>btn(e+" "+n,()=>send({t:"change",id:m.id,action:"react",value:e}),"pill react")),
- el("div",{class:"stamp"},ex.pin?"📌 ":"",ex.edited?"изменено · ":"",fmtTime(m.ts),m.user_id===S.me.id?(read?"  ✓✓":"  ✓"):"")];
+ inline?null:stamp];
 }
 function markRead(){
  clearTimeout(readTimer);
@@ -1962,7 +2054,7 @@ function pins(){
 }
 function showPins(m){
  if(!permitted(m.channel)||m.channel!==S.text)return;
- sheet("Закреплённые · "+m.rows.length,...m.rows.map(r=>tile(btn(iconText(r).slice(0,130),()=>actions(r)),r.image?mediaNode(r):null)),m.rows.length?null:note("Здесь будут важные сообщения чата."));
+ sheet("Закреплённые · "+m.rows.length,...m.rows.map(r=>tile(btn(iconText(r).slice(0,130),e=>actions(r,e)),r.image?mediaNode(r):null)),m.rows.length?null:note("Здесь будут важные сообщения чата."));
 }
 function burst(e){
  if(!e||prefs.lite||!emojis.includes(e))return;
@@ -2181,7 +2273,7 @@ function microphoneChoice(){
 }
 const soundNames={msg:"Сообщение",dm:"Личка",join:"Вход",leave:"Выход",watch:"Просмотр"};
 function tune(){
- sheet("Мои звуки",...Object.entries(soundNames).map(([k,label])=>tile(label,btn("Слушать",()=>sfx(k)),btn("Выбрать",()=>picker("audio/mpeg,audio/ogg,audio/wav,audio/webm",async f=>{
+ sheet("Мои звуки",wrap(btn("▶ Входящий",()=>previewChime(true)),btn("▶ Исходящий",()=>previewChime(false))),...Object.entries(soundNames).map(([k,label])=>tile(label,btn("Слушать",()=>sfx(k)),btn("Выбрать",()=>picker("audio/mpeg,audio/ogg,audio/wav,audio/webm",async f=>{
  if(f.size>150000||!/^audio\/(mpeg|ogg|wav|webm)$/.test(f.type))throw Error("До 150 КБ");
  store.set("tone."+k,"data:"+f.type+";base64,"+await encode(f));sfx(k);
  })),btn("Сброс",()=>store.set("tone."+k,null)))));

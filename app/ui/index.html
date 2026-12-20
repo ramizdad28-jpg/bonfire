@@ -129,6 +129,30 @@
     </aside>
   </main>
 
+  <dialog id="avatarCrop" aria-labelledby="cropTitle">
+    <div class="cropHead"><h2 id="cropTitle">Выбери фрагмент</h2><button id="cropReset" class="pill" type="button">Сбросить</button></div>
+    <p id="cropHelp">Перетащи фото и настрой масштаб колёсиком или ползунком.</p>
+    <div class="cropBody">
+      <div id="cropStage" tabindex="0" role="group" aria-label="Область аватара. Используй стрелки для перемещения" aria-describedby="cropHelp">
+        <img draggable="false" alt=""><div class="cropMask"></div>
+      </div>
+      <div class="cropSamples">
+        <div><span class="cropSample"><img alt="" draggable="false"></span>В профиле</div>
+        <div><span class="cropSample"><img alt="" draggable="false"></span>В чате</div>
+      </div>
+    </div>
+    <div class="cropScale">
+      <button id="cropLess" type="button" class="pill" aria-label="Уменьшить">−</button>
+      <input id="cropZoom" type="range" min="100" max="500" step="1" value="100" aria-label="Масштаб">
+      <button id="cropMore" type="button" class="pill" aria-label="Увеличить">+</button>
+      <output for="cropZoom" id="cropPercent">100%</output>
+    </div>
+    <p role="status" id="cropNotice"></p>
+    <div class="cropActions">
+      <button id="cropCancel" type="button" class="pill">Отмена</button>
+      <button id="cropApply" type="button" class="primary">Применить</button>
+    </div>
+  </dialog>
   <!-- всплывающие окна -->
   <div class="popover hidden" id="friendPop"></div>
   <div class="modal hidden" id="modal"><div class="card" id="modalBody"></div></div>
