@@ -1,6 +1,6 @@
 import { Relay } from "./relay.js";
 import { cropAvatar } from "./avatar.js";
-import { callCue, rate as cueRate } from "./call-cues.js";
+import { playCallCue } from "./call-cues.js";
 import { Voice } from "./voice.js";
 
 // ---------- окружение ----------
@@ -157,40 +157,32 @@ async function sfx(kind) {
 
 // Schedule a finite phrase in Web Audio so a minimized window needs no timer to repeat it.
 let ringing=null, sample=null;
+function ringVolume(){
+  return Math.min(1,Math.max(0,prefs.soundVol??.8)) * Math.min(1,Math.max(0,prefs.ringLevel??.8));
+}
 function playChime(incoming, seconds) {
-  const ctx=new AudioContext(), gain=ctx.createGain(), player=ctx.createBufferSource();
-  let stopped=false, started=false, timer;
-  const stop=()=>{
-    if(stopped)return;
-    stopped=true;clearTimeout(timer);
-    if(started&&ctx.state==="running"){
-      gain.gain.setTargetAtTime(0,ctx.currentTime,.008);
-      player.stop(ctx.currentTime+.04);
-    }
-    setTimeout(()=>{gain.disconnect();ctx.close().catch(()=>{});},50);
-  };
-  gain.gain.value=Math.max(0,Math.min(1,prefs.soundVol??.8));
-  player.connect(gain);gain.connect(ctx.destination);
-  const out=prefs.voice?.outputId;
-  (async()=>{
-    if(out && out!=="default" && ctx.setSinkId)try{await ctx.setSinkId(out);}catch{}
-    if(stopped)return;
-    if(ctx.state==="suspended")await ctx.resume();
-    if(stopped)return;
-    const cue=callCue(incoming);
-    const audio=ctx.createBuffer(2,cue.left.length,cueRate);
-    audio.copyToChannel(cue.left,0);audio.copyToChannel(cue.right,1);
-    player.buffer=audio;
-    player.loop=seconds>cue.duration;
-    player.start();started=true;
-    timer=setTimeout(stop,seconds*1000);
-  })().catch(()=>{if(!stopped)toast("Не слышно звонка? Проверь вывод звука в настройках.");stop();});
-  return stop;
+  return playCallCue(incoming, {
+    seconds, volume:ringVolume(), output:prefs.voice?.outputId,
+    onError:()=>toast("Не слышно звонка? Проверь вывод звука в настройках.")
+  });
+}
+function ringControl(){
+  const value=el("span",{},Math.round((prefs.ringLevel??.8)*100)+"%");
+  const level=el("input",{type:"range",min:5,max:100,step:1,value:Math.round((prefs.ringLevel??.8)*100),
+    "aria-label":"Громкость рингтона",style:"width:100%;accent-color:var(--accent);padding:0",
+    oninput:()=>{
+      value.textContent=level.value+"%";
+      prefs.ringLevel=Number(level.value)/100;
+      sample?.setVolume(ringVolume());
+      ringing?.stop?.setVolume(ringVolume());
+      savePrefs();
+    }});
+  return el("label",{},wrap("Громкость рингтона",value),level);
 }
 function previewChime(incoming=true){
   if(prefs.deaf)return toast("Сначала включи звук внизу окна.");
   if(ringing)return;
-  sample?.();sample=playChime(incoming,callCue(incoming).duration);
+  sample?.();sample=playChime(incoming);
 }
 function endRing(){
   if(!ringing)return;
@@ -699,7 +691,8 @@ async function joinRoom(roomId,rejoining=false,relayOnly=false) {
     S.room = roomId;
     announce();
     if(outgoing && !roomMembers(roomId).length)ring(roomId,S.me.id);
-    sfx("join");
+    // The outgoing cue is already the audible confirmation of this call.
+    if(ringing?.room!==roomId || !ringing.stop)sfx("join");
     S.fresh.set(S.me.id, Date.now());
     syncPulls();
   } catch (e) {
@@ -1382,9 +1375,10 @@ async function openSettings() {
     check("noiseSuppression", "Шумоподавление"), check("echoCancellation", "Убирать эхо"), check("autoGainControl", "Выравнивать громкость микрофона"),
     el("h2", {}, "Звуки"),
     el("div",{class:"row"},pref("ringtone","Рингтон звонков"),btn("▶ Входящий",()=>previewChime(true)),btn("▶ Исходящий",()=>previewChime(false))),
+    ringControl(),
     pref("sounds", "Звуки входа, микрофона и показа экрана"),
     el("label", {}, "Громкость звуков", el("input", { type: "range", min: 10, max: 150, value: Math.round(prefs.soundVol * 100),
-      style: "width:100%;accent-color:var(--accent);padding:0", oninput: (e) => { prefs.soundVol = e.target.value / 100; savePrefs(); },
+      style: "width:100%;accent-color:var(--accent);padding:0", oninput: (e) => { prefs.soundVol = e.target.value / 100; sample?.setVolume(ringVolume()); ringing?.stop?.setVolume(ringVolume()); savePrefs(); },
       onchange: () => sfx("peerIn") })),
     pref("msgSound", "Звук сообщений в личке и других чатах"),
     pref("pttClick", "Тихий щелчок при нажатии «Нажми и говори»"),
@@ -1479,7 +1473,7 @@ function networkRequired(){
 $("news").onclick=()=>sheet("Что нового",...[
  ["Первый вход","Имя, аватар и звук в одном окне. Скажи пару слов, проверь наушники или настрой позже."],
  ["Компания","Кружочки, опросы, отложенные сообщения, лобби и наборы стикеров через кнопку +."],
- ["Звонки","Фирменная мелодия входящего звонка и отдельный сигнал ожидания. Послушай оба в настройках."],
+ ["Звонки","Два мягких сигнала для входящих и исходящих звонков. Их громкость можно настроить в «Моих звуках»."],
  ["Аватар","Перетащи фото внутри круглой рамки и проверь, как оно выглядит в чате."],
  ["Видеосвязь","Камера, рисунки поверх демонстрации, панель звуков и компактное окно разговора."],
  ["1.0.0   ·   Liquid","Шесть тем, стеклянные панели и свои обои. Примерь оформление в настройках."],
@@ -2273,7 +2267,7 @@ function microphoneChoice(){
 }
 const soundNames={msg:"Сообщение",dm:"Личка",join:"Вход",leave:"Выход",watch:"Просмотр"};
 function tune(){
- sheet("Мои звуки",wrap(btn("▶ Входящий",()=>previewChime(true)),btn("▶ Исходящий",()=>previewChime(false))),...Object.entries(soundNames).map(([k,label])=>tile(label,btn("Слушать",()=>sfx(k)),btn("Выбрать",()=>picker("audio/mpeg,audio/ogg,audio/wav,audio/webm",async f=>{
+ sheet("Мои звуки",ringControl(),wrap(btn("▶ Входящий",()=>previewChime(true)),btn("▶ Исходящий",()=>previewChime(false))),...Object.entries(soundNames).map(([k,label])=>tile(label,btn("Слушать",()=>sfx(k)),btn("Выбрать",()=>picker("audio/mpeg,audio/ogg,audio/wav,audio/webm",async f=>{
  if(f.size>150000||!/^audio\/(mpeg|ogg|wav|webm)$/.test(f.type))throw Error("До 150 КБ");
  store.set("tone."+k,"data:"+f.type+";base64,"+await encode(f));sfx(k);
  })),btn("Сброс",()=>store.set("tone."+k,null)))));

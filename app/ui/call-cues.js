@@ -1,55 +1,72 @@
-// Zareg call cues. The app and the WAV previews render the same original score.
-// Notes are [start in beats, MIDI key, level, decay time in seconds, stereo pan].
-const incoming = [
-  [0,50,.42,.49,-.1], [0,57,.22,.46,.2], [0,69,.85,.25,-.2],
-  [.5,76,.76,.24,.14], [.83,78,.78,.29,.26], [1.5,73,.74,.36,-.16],
-  [2,55,.4,.52,.12], [2,62,.27,.39,-.2], [2,71,.75,.22,-.23],
-  [2.5,74,.81,.29,.12], [3,69,.64,.36,.25], [3.25,66,.42,.36,-.12],
-  [4,50,.4,.58,0], [4,61,.19,.52,.15], [4,64,.24,.53,-.2],
-  [4,69,.77,.34,-.16], [4.5,76,.62,.27,.05], [4.83,78,.61,.27,.24],
-  [5.5,74,.77,.52,-.04]
-];
-const outgoing = [
-  [0,50,.33,.41,-.09], [0,57,.47,.34,.12], [0,64,.68,.26,-.16],
-  [.74,66,.66,.33,.18], [.74,57,.35,.3,-.08], [1.5,62,.32,.4,.04]
-];
-export const rate = 24000;
-const cache = new Map();
-export function callCue(isIncoming) {
-  if (cache.has(isIncoming)) return cache.get(isIncoming);
-  const duration=isIncoming ? 4.8 : 3.6;
-  const length=Math.round(duration*rate);
-  const left=new Float32Array(length), right=new Float32Array(length);
-  const beat=isIncoming ? .4 : .54;
-  const tau=Math.PI*2;
-  for (const [at,key,level,decay,pan] of (isIncoming ? incoming : outgoing)) {
-    const freq=440*2**((key-69)/12);
-    const start=Math.round(at*beat*rate);
-    const end=Math.min(length,start+Math.ceil(decay*6*rate));
-    for (let i=start;i<end;i++) {
-      const t=(i-start)/rate;
-      const phase=tau*freq*(t+.00034*(1-Math.exp(-t*48)));
-      const attack=1-Math.exp(-t*(isIncoming?150:74));
-      const body=Math.sin(phase)+.23*Math.sin(phase*1.003);
-      const bell=.32*Math.sin(phase*2.005)+.16*Math.sin(phase*3.012)+.09*Math.sin(phase*4.18);
-      const signal=level*attack*Math.exp(-t/decay)*
-        (body+(isIncoming?1:.5)*bell*Math.exp(-t*9));
-      left[i]+=signal*(1-pan);
-      right[i]+=signal*(1+pan);
+// Both cues are local stereo recordings. Keep the decoded samples across calls,
+// but give each playback its own output device, gain and lifetime.
+const decoded = new Map();
+
+async function loadCue(ctx, incoming) {
+  const name = incoming ? "incoming" : "outgoing";
+  const key = name + ":" + ctx.sampleRate;
+  if (!decoded.has(key)) {
+    const url = new URL("./" + name + ".wav", import.meta.url);
+    const audio = fetch(url, {redirect:"error"}).then(async response => {
+      if (!response.ok) throw Error("Нет файла рингтона");
+      return ctx.decodeAudioData(await response.arrayBuffer());
+    });
+    decoded.set(key, audio);
+    audio.catch(() => decoded.delete(key));
+  }
+  return decoded.get(key);
+}
+
+export function playCallCue(incoming, {volume, output, seconds, onError}) {
+  const ctx = new AudioContext();
+  const source = ctx.createBufferSource();
+  const gain = ctx.createGain();
+  let stopped = false, started = false, closed = false;
+  function release() {
+    if (closed) return;
+    stopped = closed = true;
+    source.disconnect();
+    gain.disconnect();
+    ctx.close().catch(() => {});
+  }
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    if (!started || ctx.state !== "running") return release();
+    // A very short fade lets an answer or a preview switch land between notes.
+    gain.gain.cancelScheduledValues(ctx.currentTime);
+    gain.gain.setTargetAtTime(0, ctx.currentTime, .007);
+    source.stop(ctx.currentTime + .04);
+    setTimeout(release, 100);
+  }
+  stop.setVolume = value => {
+    if (!stopped) gain.gain.setTargetAtTime(value, ctx.currentTime, .018);
+  };
+  source.onended = release;
+  gain.gain.value = volume;
+  source.connect(gain);
+  gain.connect(ctx.destination);
+  (async () => {
+    if (output && output !== "default" && ctx.setSinkId) {
+      try { await ctx.setSinkId(output); } catch { /* Use the system default. */ }
     }
-  }
-  // Short stereo reflections, then a silent gap between phrases.
-  let peak=0;
-  for(let i=0;i<length;i++){
-    if(i>3168)left[i]+=.145*right[i-3168];
-    if(i>4080)right[i]+=.155*left[i-4080];
-    const fade=Math.min(1,(length-i-1)/(.3*rate));
-    left[i]*=fade; right[i]*=fade;
-    peak=Math.max(peak,Math.abs(left[i]),Math.abs(right[i]));
-  }
-  const scale=(isIncoming ? .55 : .36)/peak;
-  for(let i=0;i<length;i++){left[i]*=scale;right[i]*=scale;}
-  const cue={duration,left,right};
-  cache.set(isIncoming,cue);
-  return cue;
+    if (stopped) return;
+    if (ctx.state === "suspended") await ctx.resume();
+    if (stopped) return;
+    const cue = await loadCue(ctx, incoming);
+    if (stopped) return;
+    source.buffer = cue;
+    if (seconds) {
+      // The audio clock keeps the pauses and the deadline even when minimized.
+      source.loop = true;
+      source.start(ctx.currentTime, 0, seconds);
+    } else {
+      source.start();
+    }
+    started = true;
+  })().catch(() => {
+    if (!stopped) onError();
+    release();
+  });
+  return stop;
 }

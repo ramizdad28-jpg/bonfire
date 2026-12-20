@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { cropRect } from "../app/ui/avatar.js";
-import { callCue, rate } from "../app/ui/call-cues.js";
+import vm from "node:vm";
+import { readFileSync } from "node:fs";
+import { playCallCue } from "../app/ui/call-cues.js";
 
 test("the avatar starts centered and clamps at each edge", () => {
   assert.deepEqual(cropRect(840,480,1), {x:180,y:0,size:480});
@@ -18,22 +20,106 @@ test("zoom keeps the selected point when the source has room", () => {
   }
 });
 
-test("call cues loop from silence and outgoing is quieter", () => {
+function cueData(name) {
+  const b=readFileSync(new URL("../app/ui/"+name+".wav",import.meta.url));
+  assert.equal(b.toString("ascii",0,4),"RIFF");
+  assert.equal(b.toString("ascii",8,16),"WAVEfmt ");
+  assert.equal(b.readUInt16LE(20),1);
+  assert.equal(b.readUInt16LE(22),2);
+  assert.equal(b.readUInt32LE(24),24000);
+  assert.equal(b.readUInt16LE(34),16);
+  assert.equal(b.toString("ascii",36,40),"data");
+  assert.equal(b.readUInt32LE(40),b.length-44);
+  return b.subarray(44);
+}
+
+test("both call cues have quiet peaks, clean loop boundaries and a pause", () => {
   const levels = [];
-  for (const incoming of [true,false]) {
-    const {left,right,duration}=callCue(incoming);
-    assert.equal(left.length,duration*rate);
-    assert.equal(right.length,left.length);
-    let sum=0;
-    for (const samples of [left,right]) {
-      assert.equal(samples[0],0);
-      assert.equal(Math.abs(samples.at(-1)),0);
-      for (const value of samples) {
-        assert.ok(Math.abs(value)<1);
-        sum+=value*value;
-      }
+  for (const name of ["incoming","outgoing"]) {
+    const data=cueData(name);
+    let sum=0,peak=0,cross=0;
+    for (let i=0;i<data.length;i+=4) {
+      const l=data.readInt16LE(i)/32768, r=data.readInt16LE(i+2)/32768;
+      sum+=l*l+r*r;
+      cross+=l*r;
+      peak=Math.max(peak,Math.abs(l),Math.abs(r));
     }
-    levels.push(Math.sqrt(sum/(2*left.length)));
+    const duration=data.length/4/24000;
+    assert.ok(duration>=3 && duration<6);
+    assert.ok(peak>.1 && peak<.32);
+    assert.ok(2*cross/sum>.65,"should remain clear in mono");
+    assert.ok(data.subarray(0,24000*4*.01).every(v=>v===0));
+    assert.ok(data.subarray(-24000*4*.45).every(v=>v===0));
+    levels.push(Math.sqrt(sum/(data.length/2)));
   }
   assert.ok(levels[0]>levels[1] && levels[1]>.01);
+});
+
+test("preview plays once, ringing uses the audio clock, cancellation is safe during loading", async t => {
+  const realContext=globalThis.AudioContext, realFetch=globalThis.fetch;
+  t.after(()=>{globalThis.AudioContext=realContext;globalThis.fetch=realFetch;});
+  let starts=[],stops=0,closed=0,errors=0;
+  let resolveFirst;
+  const initial=new Promise(r=>{resolveFirst=r;});
+  const requests=[];
+  globalThis.fetch=async url=>{
+    requests.push(url.pathname.split("/").pop());
+    if(requests.length===1)await initial;
+    return {ok:true,arrayBuffer:async()=>new ArrayBuffer(8)};
+  };
+  globalThis.AudioContext=class {
+    state="running";sampleRate=48000;currentTime=1;
+    async decodeAudioData(){return {duration:4};}
+    createGain(){return {connect(){},disconnect(){},gain:{setTargetAtTime(){},cancelScheduledValues(){}}};}
+    createBufferSource(){return {
+      connect(){},disconnect(){},
+      start(...args){starts.push([!!this.loop,...args]);},
+      stop(){stops++;this.onended?.();}
+    };}
+    async close(){closed++;}
+  };
+  const drain=()=>new Promise(resolve=>setImmediate(resolve));
+  const options={volume:.64,onError:()=>errors++};
+  const cancel=playCallCue(true,options);
+  cancel();resolveFirst();await drain();
+  assert.equal(starts.length,0);
+  const preview=playCallCue(false,options);
+  await drain();preview.setVolume(.4);preview();preview();
+  const ring=playCallCue(true,{...options,seconds:30});
+  await drain();ring();
+  assert.deepEqual(requests,["incoming.wav","outgoing.wav"]);
+  assert.deepEqual(starts,[[false],[true,1,0,30]]);
+  assert.equal(stops,2);
+  assert.equal(closed,3);
+  assert.equal(errors,0);
+});
+test("calling a friend has one outgoing signal, stopping when they answer", async () => {
+  const app = readFileSync(new URL("../app/ui/app.js",import.meta.url),"utf8");
+  const parts = (from,to) => app.slice(app.indexOf(from),app.indexOf(to,app.indexOf(from)));
+  const played=[], noop=()=>{};
+  const ctx=vm.createContext({
+    S:{privateChats:true,realtime:true,me:{id:"me",handle:"demo"},fresh:new Map()},
+    demo:false,recording:false,circleStop:null,finishFirst:noop,permitted:()=>true,
+    roomMembers:()=>[],renderChannels:noop,renderAll:noop,rtc:noop,onRemote:noop,
+    Voice:class {settings={};async join(){}},
+    prefs:{voice:{},volumes:{},ringtone:true},announce:noop,musicLevel:noop,logCall:noop,syncPulls:noop,
+    ringing:null,sample:null,voice:null,callSince:0,clearTimeout:noop,setTimeout:noop,
+    $:()=>({classList:{add:noop,remove:noop,toggle:noop}}),titleOf:()=>"chat",
+    desk:noop,user:()=>({name:"friend"}),isDm:()=>true,
+    playChime:incoming=>{played.push(incoming?"incoming":"outgoing");return ()=>played.push("stopped");},
+    sfx:s=>played.push(s),toast:m=>assert.fail(m)
+  });
+  vm.runInContext(parts("function endRing()", '$("ringAnswer").onclick')+
+    parts("async function joinRoom(", "function leaveRoom("),ctx);
+  await ctx.joinRoom("chat");
+  assert.deepEqual(played,["outgoing"]);
+  ctx.roomMembers=()=>[{id:"friend"}];
+  ctx.updateRing({}, {friend:{room:"chat"}});
+  assert.deepEqual(played,["outgoing","stopped"]);
+  ctx.S.room=null;
+  ctx.updateRing({}, {friend:{room:"chat"}});
+  ctx.endRing();
+  assert.deepEqual(played,["outgoing","stopped","incoming","stopped"]);
+  await ctx.joinRoom("chat");
+  assert.equal(played.at(-1),"join");
 });
