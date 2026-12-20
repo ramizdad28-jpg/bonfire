@@ -872,6 +872,9 @@ export class Hub extends DurableObject {
   }
 
   async webSocketClose(ws) {
+    // Acknowledge a client close even when it happens before authentication.
+    // The runtime may already have sent the reply.
+    try { ws.close(1000, ""); } catch {}
     this.left(ws);
   }
 

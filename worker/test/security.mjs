@@ -305,3 +305,15 @@ test("soundboard and shared annotations stay in the call",async()=>{
  await post(0,{t:"call_event",points:[0,.5,.5,1]});
  assert.equal(sockets[1].log.at(-1).t,"call_event");
 });
+test("client-initiated close is acknowledged before login and still cleans up a signed-in user",async()=>{
+  const {hub,a,sql}=await fixture();
+  let state={user:null}, closes=0;
+  const ws={deserializeAttachment:()=>state,serializeAttachment:s=>{state=s;},
+    close(code){assert.equal(code,1000);closes++;}};
+  await hub.webSocketClose(ws);assert.equal(closes,1);
+  state={user:a};
+  ws.close=()=>{throw Error("close already sent");};
+  await hub.webSocketClose(ws);
+  assert.equal(state.user,null);
+  assert.ok(sql.exec("SELECT last_seen FROM users WHERE id=?",a.id).one().last_seen>0);
+});
