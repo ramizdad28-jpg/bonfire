@@ -5,7 +5,7 @@ on:
 permissions: {}
 jobs:
   publish:
-    if: github.repository == 'ramizdad28-jpg/bonfire' && github.event.before == 'd8dcb39107c04b44f35a81a927570f03d4689f5c' && github.run_attempt == 1
+    if: github.repository == 'ramizdad28-jpg/bonfire' && github.event.before == '89d19230aad0fb62157a3f28e70fca6585b62009' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -48,7 +48,7 @@ jobs:
             async function send(path,method='GET',body,contentType,ok=[200],binary=false) {
               const url=(contentType?uploads:api)+path;
               const headers={...options};
-              if (binary) headers.accept='application/octet-stream';
+              if (binary && path.startsWith('/releases/assets/')) headers.accept='application/octet-stream';
               if (body) headers['content-type']=contentType||'application/json';
               let res=await fetch(url,{headers,method,body:contentType?body:(body?JSON.stringify(body):undefined),redirect:'manual',signal:AbortSignal.timeout(60000)});
               if (binary && res.status===302) {
