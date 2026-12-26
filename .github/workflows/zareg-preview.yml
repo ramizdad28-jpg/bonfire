@@ -1,0 +1,28 @@
+name: Zareg preview checks
+on:
+  push:
+    branches: [preview/zareg-1.1-cloud]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test worker/test/security.mjs tools/test-*.mjs
+      - name: Capture the v1.0.0 demo without any server
+        run: |
+          npm install --prefix tools --no-save --ignore-scripts playwright@1.56.1
+          node tools/preview-original.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zareg-before
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
