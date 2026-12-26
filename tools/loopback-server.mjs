@@ -6,8 +6,8 @@ import { once } from "node:events";
 import { WebSocketServer } from "ws";
 import { fixture } from "./hub-fixture.mjs";
 
-export async function serverFixture(){
-  const data=await fixture(),{hub}=data;
+export async function serverFixture(options){
+  const data=await fixture(options),{hub}=data;
   const root=new URL("../app/ui/",import.meta.url);
   // One temporary certificate kept in memory inside the disposable test process.
   const pem=execFileSync("openssl",["req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1",

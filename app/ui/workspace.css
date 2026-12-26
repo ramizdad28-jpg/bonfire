@@ -123,7 +123,7 @@
 #app #callPanel{background:var(--solid);padding:10px 20px 14px;flex-shrink:0;border-bottom:1px solid var(--rule)}
 .callLine{display:flex;align-items:center;gap:12px}
 #app #callLocation{padding:1px 0;color:var(--ink);font-weight:650;font-size:15px;display:block}
-#app #deliveryNotice{display:flex;align-items:center;gap:12px;width:min(980px,calc(100% - 24px));margin:0 auto 6px;padding:6px 12px;background:var(--alert);color:var(--error);border-radius:12px;font-size:14px;flex-shrink:0}
+#app #historyDelay,#app #deliveryNotice{display:flex;align-items:center;gap:12px;width:min(980px,calc(100% - 24px));margin:0 auto 6px;padding:6px 12px;background:var(--alert);color:var(--error);border-radius:12px;font-size:14px;flex-shrink:0}
 #deliveryReview{display:grid;gap:12px;min-width:0}
 #deliveryReview .tile{min-width:0;overflow-wrap:anywhere}
 .reviewText{white-space:pre-wrap;max-height:9em;overflow:auto;user-select:text;line-height:1.55}

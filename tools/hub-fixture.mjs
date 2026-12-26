@@ -3,13 +3,18 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 
 // Run the actual Hub with a SQLite-backed local implementation of DurableObject.
-const source = readFileSync(new URL("../worker/src/index.js", import.meta.url), "utf8")
-  .replace('import { DurableObject } from "cloudflare:workers";',
-    'const fetch=(...args)=>globalThis.zaregTestSFU(...args); class DurableObject { constructor(ctx, env) { Object.assign(this,{ctx,env}); } }');
-const { Hub } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+async function hubClass(legacy) {
+  const path=legacy?"../.original/worker/src/index.js":"../worker/src/index.js";
+  const source=readFileSync(new URL(path,import.meta.url),"utf8")
+    .replace('import { DurableObject } from "cloudflare:workers";',
+      'const fetch=(...args)=>globalThis.zaregTestSFU(...args); class DurableObject { constructor(ctx, env) { Object.assign(this,{ctx,env}); } }');
+  const {Hub}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+  return Hub;
+}
 const id = key => createHash("sha256").update(key).digest("hex");
 export const [one,two,three] = ["1","2","3"].map(x=>"bf-"+x.repeat(48));
-export async function fixture() {
+export async function fixture({legacy=false}={}) {
+  const Hub=await hubClass(legacy);
   const db = new DatabaseSync(":memory:");
   const sql = {exec(q,...params) {
     if (q.includes("CREATE TABLE")) { db.exec(q); return; }

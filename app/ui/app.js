@@ -782,13 +782,16 @@ function onMessage(m) {
     case "history": {
       if(!permitted(m.channel))break;
       const pending=histories.get(m.channel);
-      if(S.historyReceipt && (!pending||pending.ref!==m.ref))break;
-      // Legacy servers omit request IDs. After a page times out, a delayed
-      // reply below its exclusive boundary cannot confirm a latest-page check.
-      const latePage=!S.historyReceipt && pending?.review && pending.lateBefore!=null &&
-        m.messages.every(row=>row.id<pending.lateBefore);
-      const reviewing=pending?.review&&!latePage;
-      if(!latePage)endHistory(m.channel);
+      if(!pending || (S.historyReceipt && pending.ref!==m.ref))break;
+      endHistory(m.channel);
+      // A server without request IDs can have only one outstanding read per
+      // chat. Drain an expired response before issuing the queued fresh read.
+      if(!S.historyReceipt && pending.timedOut && pending.followUp){
+        requestHistory(m.channel,pending.followUp.review,pending.followUp.before);
+        if(m.channel===S.text)renderMessages("keep");
+        break;
+      }
+      const reviewing=pending.review && !pending.timedOut;
       receipts(m.channel,m.seen||[]);
       const cur = S.msgs.get(m.channel) || [];
       const rows=new Map(cur.map(row=>[row.id,row]));
@@ -1232,20 +1235,25 @@ function requestHistory(id,review=false,before){
     }
     return;
   }
-  const pending={pending:true,review,before,ref:crypto.randomUUID(),
-    lateBefore:prev?.timedOut?(prev.before??prev.lateBefore):undefined};
-  const fail=()=>{
+  if(!S.historyReceipt && prev?.timedOut){
+    if(review || !prev.followUp)prev.followUp={review,before};
+    return;
+  }
+  const pending={pending:true,review,before,ref:crypto.randomUUID()};
+  const fail=(expired=false)=>{
     if(histories.get(id)!==pending)return;
     pending.pending=false;
-    pending.timedOut=online;
+    pending.timedOut=expired;
+    if(expired && !S.historyReceipt && pending.reviewNext)pending.followUp={review:true};
     if(S.text===id){
-      if(pending.review||pending.reviewNext)toast("История не обновилась. Проверь связь и повтори сверку.",6000);
+      if((!expired || S.historyReceipt) && (pending.review||pending.reviewNext))
+        toast("История не обновилась. Проверь связь и повтори сверку.",6000);
       renderMessages("keep");
     }
   };
   histories.set(id,pending);
   if(!online)return fail();
-  pending.timer=setTimeout(fail,12000);
+  pending.timer=setTimeout(()=>fail(true),12000);
   if(!send({t:"history",channel:id,before,ref:pending.ref})){clearTimeout(pending.timer);fail();}
 }
 function checkHistory(item){
@@ -1253,7 +1261,7 @@ function checkHistory(item){
   if(!online)return toast("Дождись подключения. Сообщение могло дойти до сервера.");
   closeModal();
   openText(item.channel);
-  toast("Обновляем историю…");
+  if(!histories.get(item.channel)?.timedOut || S.historyReceipt)toast("Обновляем историю…");
   requestHistory(item.channel,true);
   renderMessages("bottom");
 }
@@ -1492,9 +1500,14 @@ function renderMessages(scroll) {
   if(pin)$("pinned").append(btn("📌 "+iconText(pin).slice(0,55),e=>actions(pin,e)));
   markRead();
   const request=histories.get(S.text);
+  const delayed=!!(ch && online && !S.historyReceipt && request?.timedOut);
+  $("historyDelay").classList.toggle("hidden",!delayed);
+  if(delayed)$("historyDelayLabel").textContent=request.followUp
+    ?"Ждём ответ сервера. Затем запросим историю заново."
+    :"История задерживается. Можно подождать или переподключиться.";
   box.setAttribute("aria-busy",String(!!request?.pending));
   if(ch && !list.length && request) {
-    const loading=request.pending;
+    const loading=request.pending || delayed;
     box.append(el("div",{class:"welcome",role:"status"},el("h2",{},loading?"Загружаем сообщения…":"Не удалось получить историю"),
       loading?null:btn("Загрузить ещё раз",()=>{requestHistory(S.text);renderMessages("keep");})));
   } else if(!ch || !list.length) {
@@ -1505,7 +1518,7 @@ function renderMessages(scroll) {
       ch?null:el("div",{},el("button",{class:"primary",onclick:()=>choose(false)},"Новый чат"),el("button",{class:"pill",onclick:()=>choose(true)},"Создать группу")));
     box.append(welcome);
   }
-  if (S.more.get(S.text)) {
+  if (S.more.get(S.text) && !delayed) {
     box.append(el("button",{class:"pill more",disabled:!!request?.pending,onclick:()=>{
       requestHistory(S.text,false,S.msgs.get(S.text)?.[0]?.id);
       renderMessages("keep");
@@ -2434,6 +2447,12 @@ function reviewItems(items){
        btn("Убрать из списка",()=>writes.finish(item.ref))));
  });
 }
+$("retryHistory").onclick=()=>{
+  if(!online || S.historyReceipt || !histories.get(S.text)?.timedOut)return;
+  if((S.room || S.joining || recording || circleStop) &&
+     !confirm("Переподключение прервёт звонок или запись. Продолжить?"))return;
+  reconnectNow();
+};
 $("reviewDelivery").onclick=()=>{
  if(!writes.review().length)return;
  sheet("Проверить отправку",

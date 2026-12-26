@@ -21,7 +21,9 @@ jobs:
           persist-credentials: false
           ref: 0f1215143b99b8ce4e62e2e7889942432f34c8f2
           path: .original
-          sparse-checkout: app/ui
+          sparse-checkout: |
+            app/ui
+            worker/src
       - name: Test UI and local media without any production service
         run: |
           npm install --prefix tools --no-save --ignore-scripts playwright@1.56.1 esbuild@0.25.12 ws@8.18.3
@@ -31,6 +33,7 @@ jobs:
           node tools/gallery.mjs
           node tools/media-browser.mjs
           node tools/accounts-browser.mjs
+          node tools/legacy-browser.mjs
       - name: Assemble and verify self-contained preview
         if: contains(github.event.head_commit.message, '[windows-preview]')
         run: |
