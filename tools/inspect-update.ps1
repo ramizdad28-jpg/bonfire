@@ -46,9 +46,15 @@ Install-ZaregFixture 'target/update-candidate/Bonfire-Setup.exe' '1.1.0' $false
 foreach ($marker in $markers) {
     if ((Get-Content -LiteralPath $marker) -ne $env:GITHUB_SHA) { throw 'Profile markers changed' }
 }
-$binary = Get-FileHash -LiteralPath (Join-Path $installPath 'bonfire.exe') -Algorithm SHA256
-$expected = Get-FileHash -LiteralPath 'target/windows-build/release/bonfire.exe' -Algorithm SHA256
-if ($binary.Hash -ne $expected.Hash) { throw 'Installed executable differs from candidate' }
+# Read the exact, already packaged file independently of the installed copy.
+$payload = New-Item -ItemType Directory -Path (Join-Path $testRoot 'unpacked')
+$sevenZip = (Get-Command 7z.exe -CommandType Application | Select-Object -First 1).Source
+& $sevenZip x -tNSIS -y -bd -bb0 "-o$($payload.FullName)" 'target/update-candidate/Bonfire-Setup.exe'
+if ($LASTEXITCODE -ne 0) { throw 'Independent NSIS extraction failed' }
+$inside = @(Get-ChildItem -LiteralPath $payload.FullName -Recurse -Filter 'bonfire.exe' -File)
+if ($inside.Count -ne 1) { throw "Expected one NSIS payload. Found $($inside.Count)." }
+node tools/check-nsis.mjs 'target/windows-build/release/bonfire.exe' $inside[0].FullName (Join-Path $installPath 'bonfire.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Installed binary or packaging comparison failed' }
 Write-Output 'PASS in-place upgrade retained both profile markers, same main executable as packaged'
 & ./tools/inspect-preview.ps1 -Mode Installed
 $hash = (Get-FileHash -LiteralPath 'target/update-candidate/Bonfire-Setup.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
