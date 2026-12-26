@@ -31,6 +31,7 @@ test("a late "+page+" page cannot confirm the review after timeout, identifiers=
   assert.equal(h.has("dm"),false);
   assert.equal(notices.length,1);
   assert.equal(S.msgs.get("dm").at(-1).text,"edited");
+  if(!historyReceipt && page==="older")assert.equal(S.msgs.get("dm")[0]?.id,14);
 });
 
 for(const historyReceipt of [false,true])test("a single slow review merges edits without resurrecting deleted rows, identifiers="+historyReceipt,()=>{

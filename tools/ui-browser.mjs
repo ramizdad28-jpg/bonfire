@@ -157,6 +157,27 @@ try {
   await page.waitForFunction(()=>document.querySelector("#testMic")?.textContent==="Остановить проверку");
   await click("#testMic");assert.match(await text("#micHelp"),/завершена/);
   await tab("sounds");
+  const stopped=await page.evaluate(async()=>{
+    let started=0,stops=0;
+    const start=OscillatorNode.prototype.start,stop=OscillatorNode.prototype.stop;
+    OscillatorNode.prototype.start=function(...args){started++;return start.apply(this,args);};
+    OscillatorNode.prototype.stop=function(...args){if(args.length===0)stops++;return stop.apply(this,args);};
+    try{
+      const slider=document.querySelector('[aria-label="Громкость звуков"]');
+      const set=value=>{slider.value=value;slider.dispatchEvent(new Event("input",{bubbles:true}));};
+      const button=document.querySelector('[aria-label="Прослушать · Подключение"]');
+      const prior=slider.value;
+      button.click();
+      for(let i=0;i<80&&started===0;i++)await new Promise(r=>setTimeout(r,10));
+      set("0");
+      const atZero=started;
+      button.click();await new Promise(r=>setTimeout(r,90));
+      set(prior);
+      return {atZero,started,stops};
+    }finally{OscillatorNode.prototype.start=start;OscillatorNode.prototype.stop=stop;}
+  });
+  assert.equal(stopped.atZero,6);assert.equal(stopped.started,6);assert.equal(stopped.stops,6);
+  console.log("PASS master volume zero stops all active cue oscillators and blocks another preview");
   await page.getByText("Включить звуки приложения и звонков",{exact:true}).click();
   await close();
   await page.reload();await click("#demo");

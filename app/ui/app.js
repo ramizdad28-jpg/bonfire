@@ -73,7 +73,9 @@ function savePrefs() {
       const {status,showGame,looking,channel,...common}=prefs;
       if(S.me?.id){
         store.set("activity."+S.me.id,{status,showGame,looking:!!looking,channel});
-        store.set("prefs",common);
+        // v1.0 reads only the common record on rollback. Never let it default
+        // to publishing a game if this user disabled it or changed accounts.
+        store.set("prefs",{...common,showGame:false});
       }else store.set("prefs",{...store.get("prefs",{}),...common});
     }
     return true;
@@ -460,8 +462,14 @@ $("setupForm").onsubmit=e=>{
 async function firstPhoto(){
   const file=firstAvatar;firstAvatar=null;
   if(!file||!S.liquid)return;
-  if(!demo&&!S.cardGuard)return toast("Добавь аватар в профиле. У сервера нет проверки одновременных изменений.",6000);
   try{
+    if(!demo&&!S.cardGuard){
+      const account=auth,uid=S.me.id;
+      const preview=await avatarPreview(file);
+      if(online && auth===account && S.me?.id===uid)
+        openSettings("profile",{file,preview});
+      return;
+    }
     const uid=S.me.id,pic=await uploadAsset(file);
     if(S.me?.id===uid){
       const {bio,banner,hidden,frame,badge,color}=user(uid);
@@ -789,9 +797,14 @@ function onMessage(m) {
       // A server without request IDs can have only one outstanding read per
       // chat. Drain an expired response before issuing the queued fresh read.
       if(!S.historyReceipt && pending.timedOut && pending.followUp){
-        requestHistory(m.channel,pending.followUp.review,pending.followUp.before);
-        if(m.channel===S.text)renderMessages("keep");
-        break;
+        if(pending.followUp.review && pending.before!=null && m.messages.every(row=>row.id<pending.before)){
+          // Keep the requested older page, then fetch the latest page separately.
+          pending.reviewNext=true;
+        }else{
+          requestHistory(m.channel,pending.followUp.review,pending.followUp.before);
+          if(m.channel===S.text)renderMessages("keep");
+          break;
+        }
       }
       const reviewing=pending.review;
       receipts(m.channel,m.seen||[]);
@@ -1778,7 +1791,7 @@ function helpSection(){
     note("Быстрые клавиши в окне Zareg · Ctrl + Shift + M — микрофон, Ctrl + Shift + D — звук.")
   ];
 }
-function openSettings(tab="profile") {
+function openSettings(tab="profile",initialPhoto) {
   if(!sections[tab])tab="profile";
   const signed=!!S.me?.handle;
   if(!signed)tab="help";
@@ -1808,7 +1821,7 @@ function openSettings(tab="profile") {
   const body=$("sectionBody");
   body.replaceChildren();
   if(tab==="help") body.append(...helpSection().filter(Boolean));
-  if(tab==="profile") body.append(...profileControls().filter(Boolean));
+  if(tab==="profile") body.append(...profileControls(initialPhoto).filter(Boolean));
   if(tab==="look") body.append(...themeControls(false));
   if(tab==="sounds") body.append(...soundControls().filter(Boolean));
   if(tab==="voice") voiceControls(body);
@@ -2038,11 +2051,11 @@ function networkRequired(){
  return true;
 }
 $("news").onclick=()=>sheet("Что нового",...[
- ["1.1   ·   Тестовая версия","Список чатов с поиском, панель участников звонка, повторное подключение и офлайн-справка."],
+ [previewOnly?"1.1   ·   Тестовая версия":"1.1.0   ·   Чаты и звонки","Список чатов с поиском, панель участников звонка, повторное подключение и офлайн-справка."],
  ["Настройки","Примерь шесть новых тем в разделе «Внешний вид». Микрофон и канал связи можно проверить в одном месте."],
  ["Первый вход","Имя, аватар и звук в одном окне. Скажи пару слов, проверь наушники или настрой позже."],
  ["Компания","Кружочки, опросы, отложенные сообщения, лобби и наборы стикеров через кнопку +."],
- ["Звонки","Два мягких сигнала для входящих и исходящих звонков. Громкость можно настроить в разделе «Звук и уведомления»."],
+ ["Звуки","Рингтон и сигналы остались из версии 1.0. Прослушай их или измени громкость в разделе «Звук и уведомления»."],
  ["Аватар","Перетащи фото внутри круглой рамки и проверь, как оно выглядит в чате."],
  ["Видеосвязь","Камера, рисунки поверх демонстрации, панель звуков и компактное окно разговора."],
  ["1.0.0   ·   Liquid","Шесть тем, стеклянные панели и свои обои. Примерь оформление в настройках."],
@@ -2207,8 +2220,9 @@ function verifyCard(){
   const u=user(S.me.id),expected=profilePending.message;
   if(["pic","banner","bio","frame","badge","color"].every(k=>(u[k]||"")===(expected[k]||"")) && !!u.hidden===expected.hidden)profilePending.resolve();
 }
-function profileControls(){
-  const u=user(S.me.id);
+function profileControls(initialPhoto){
+  // On first sign-in, the profile acknowledgement can precede the users list.
+  const u=initialPhoto ? {...user(S.me.id),name:S.me.name,handle:S.me.handle} : user(S.me.id);
   const name=el("input",{id:"editName",value:u.name,maxlength:24,autocomplete:"off"});
   const handle=el("input",{id:"editHandle",value:u.handle||"",maxlength:20,spellcheck:"false",autocomplete:"off"});
   const initialStatus=prefs.status||"";
@@ -2218,7 +2232,7 @@ function profileControls(){
   const hidden=el("input",{type:"checkbox",id:"editHidden",checked:!!u.hidden});
   const frame=el("select",{},...Object.entries({"":"Без рамки",glow:"Свечение",orbit:"Орбита",ice:"Лёд"}).map(([value,label])=>el("option",{value,selected:value===u.frame},label)));
   const badge=el("select",{},...["","🎧","🎮","✨","🌙","🔥","🐾"].map(value=>el("option",{value,selected:value===u.badge},value||"Без значка")));
-  let pic=null,banner=null,preview=null;
+  let pic=initialPhoto?.file||null,banner=null,preview=initialPhoto?.preview||null;
   const stage=el("div",{class:"profileStage"});
   const cover=el("div",{class:"profileCover"},u.banner?photoView(u.banner,"cover"):null);
   const identity=el("div",{class:"identity"});
@@ -2271,7 +2285,7 @@ function profileControls(){
       const hasCardChanges=!!pic||!!banner||["frame","badge","bio"].some(k=>(u[k]||"")!==card[k])||
         u.color?.toLowerCase()!==card.color.toLowerCase()||!!u.hidden!==card.hidden;
       if(hasCardChanges&&!demo&&!S.cardGuard){
-        const result=card.hidden?"скрыт":"виден друзьям";
+        const result=card.hidden?"скрыт вне звонка":"виден друзьям";
         if(!confirm("Сервер не проверяет изменения из других окон. После сохранения статус «В сети» будет "+result+". Сохранить с такой видимостью?"))return;
       }
       if(pic)card.pic=await uploadAsset(pic);
@@ -2308,6 +2322,7 @@ function profileControls(){
   },"pill danger");
   return [
     stage,
+    initialPhoto?note("Фото пока видно только тебе. Проверь видимость и нажми «Сохранить профиль», чтобы добавить аватар."):null,
     note(demo?"Это локальный пример. Данные не отправляются.":"Карточку видят друзья, участники общих групп и обе стороны заявки в друзья. Статус видят друзья. Скрытие присутствия не скрывает сам профиль."),
     wrap(change,changeBanner,el("label",{class:"row"},"Акцент",color)),
     el("div",{class:"deviceGrid"},el("label",{},"Имя",name),el("label",{},"Ник",handle)),
@@ -3092,7 +3107,7 @@ function musicLevel(){
 setInterval(()=>{if(S.room&&prefs.duck)musicLevel();},5500);
 addEventListener("pagehide",()=>{if(!demo)invoke("duck_music",{active:false}).catch(()=>{});});
 function playFX(m){
- if(!prefs.sounds||prefs.deaf||prefs.muteFX)return;
+ if(!prefs.sounds||prefs.soundVol<=0||prefs.deaf||prefs.muteFX)return;
  if(m.sound&&/^data:audio\/(mpeg|webm|wav|ogg);base64,[A-Za-z0-9+/=]+$/.test(m.sound)){
    const url=URL.createObjectURL(dataBlob(m.sound)),player=new Audio(url);
    player.volume=Math.min(.32,prefs.soundVol*.42);
@@ -3189,8 +3204,9 @@ function soundControls(){
   const volume=el("output",{},Math.round(prefs.soundVol*100)+"%");
   return [
     pref("sounds","Включить звуки приложения и звонков"),
-    el("label",{},wrap("Громкость звуков",volume),el("input",{type:"range",min:0,max:150,value:Math.min(150,Math.round(prefs.soundVol*100)),oninput:e=>{
+    el("label",{},wrap("Громкость звуков",volume),el("input",{type:"range","aria-label":"Громкость звуков",min:0,max:150,value:Math.min(150,Math.round(prefs.soundVol*100)),oninput:e=>{
       prefs.soundVol=+e.target.value/100;volume.textContent=e.target.value+"%";
+      if(!prefs.soundVol)stopEffects();
       sample?.setVolume(ringVolume());ringing?.stop?.setVolume(ringVolume());savePrefs();
     }})),
     pref("msgSound","Сигнал сообщения"),pref("pttClick","Щелчок клавиши разговора"),
