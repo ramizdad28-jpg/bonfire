@@ -99,7 +99,7 @@ test("calling a friend has one outgoing signal, stopping when they answer", asyn
   const played=[], noop=()=>{};
   const ctx=vm.createContext({
     S:{privateChats:true,realtime:true,me:{id:"me",handle:"demo"},fresh:new Map()},
-    demo:false,online:true,captureGeneration:0,recovery:noop,setVoiceState:noop,recording:false,circleStop:null,finishFirst:noop,permitted:()=>true,
+    demo:false,settingsOpen:false,online:true,captureGeneration:0,recovery:noop,setVoiceState:noop,recording:false,circleStop:null,finishFirst:noop,permitted:()=>true,
     roomMembers:()=>[],renderChannels:noop,renderAll:noop,rtc:noop,onRemote:noop,
     Voice:class {settings={};async join(){}},
     prefs:{voice:{},volumes:{},ringtone:true},announce:noop,musicLevel:noop,logCall:noop,syncPulls:noop,

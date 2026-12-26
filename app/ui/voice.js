@@ -398,7 +398,10 @@ export class Voice {
         await this.rtc("renegotiate", { sessionDescription: { type: "answer", sdp: pc.localDescription.sdp } });
       }
       rec.pending = false;
-      if (rec.track && this.pulled.get(key)===rec) this.attach(key);
+      if (this.pulled.get(key)===rec) {
+        if(rec.track)this.attach(key);
+        else if(rec.role==="mic") rec.expect=setTimeout(()=>this.missingAudio(key,rec),8000);
+      }
     }).catch(err=>{
       if(this.pulled.get(key)!==rec)return;
       this.dropNodes(key);
@@ -409,13 +412,20 @@ export class Voice {
     });
   }
 
+  missingAudio(key,rec) {
+    if (this.pulled.get(key)!==rec || !this.wanted[key] || !this.pc) return;
+    this.onRemote({type:"unavailable",key,userId:rec.userId,role:"mic"});
+  }
+
   gotTrack(e) {
     const mid = e.transceiver?.mid;
     const key = this.byMid.get(mid);
     if (!key) return;
     const rec = this.pulled.get(key);
     if (!rec) return;
+    clearTimeout(rec.expect);
     rec.track = e.track;
+    if(rec.role==="mic")rec.track.onended=()=>this.missingAudio(key,rec);
     this.attach(key);
   }
 
@@ -445,7 +455,9 @@ export class Voice {
 
   dropNodes(key) {
     const rec = this.pulled.get(key);
+    clearTimeout(rec?.expect);
     if (!rec?.nodes) return;
+    if (rec.track) rec.track.onended=null;
     const n = rec.nodes;
     if (n.src) { try { n.src.disconnect(); n.gain.disconnect(); } catch {} n.el.srcObject = null; }
     if (rec.kind === "audio" && n.speaking) this.onSpeaking(rec.userId, false);
@@ -537,6 +549,10 @@ export class Voice {
       throw Error("Звонок завершён");
     }
     this.pendingCaptures.add(stream);
+    // If the user stops sharing in the OS while the SFU is negotiating, do
+    // not keep the audio of that source running until a network timeout.
+    const primary = stream.getVideoTracks()[0];
+    if (primary) primary.onended = () => stream.getTracks().forEach(t => t.stop());
     const added = [];
     return this.queue(async () => {
       try {
@@ -595,6 +611,10 @@ export class Voice {
       throw Error("Звонок завершён");
     }
     this.pendingCaptures.add(stream);
+    // If the user stops sharing in the OS while the SFU is negotiating, do
+    // not keep the audio of that source running until a network timeout.
+    const primary = stream.getVideoTracks()[0];
+    if (primary) primary.onended = () => stream.getTracks().forEach(t => t.stop());
     const added = [];
     return this.queue(async () => {
       try {

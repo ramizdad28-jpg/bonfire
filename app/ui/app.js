@@ -46,7 +46,8 @@ function loadPreferences() {
   return Object.assign({
     showGame:!demo, pttCode:"KeyV", pttVk:0x56, pttLabel:"V", channel:null, quality:"detail", status:"",
     ringtone:true, sounds:true, soundVol:.8, pttClick:false, msgSound:true
-  }, saved, { voice: saved.voice || {}, volumes: saved.volumes || {} });
+  }, saved, { voice: saved.voice || {}, volumes: saved.volumes || {},
+    soundVol:Math.max(0,Math.min(1,Number(saved.soundVol??.8))) });
 }
 let prefs = loadPreferences();
 function activityFor(uid) {
@@ -249,7 +250,7 @@ function ringControl(){
 function previewChime(incoming=true){
   if(!prefs.sounds || !prefs.soundVol || prefs.deaf)return toast("Включи звуки и проверь громкость.");
   if(ringing)return;
-  sample?.();sample=playChime(incoming);
+  stopEffects();sample?.();sample=playChime(incoming);
 }
 function endRing(){
   if(!ringing)return;
@@ -344,19 +345,27 @@ async function resume() {
   } catch { showLogin("Не получилось открыть сохранённый ключ. Вставь его ещё раз."); }
 }
 
+let loginPending=false;
 $("loginForm").onsubmit = async (e) => {
   e.preventDefault();
+  if (demo || loginPending) return;
   const text = $("loginKey").value.trim();
   const key = (text.match(/bf-[0-9a-f]{48}/) || [])[0];
   $("loginError").textContent = "";
   if (!key) { $("loginError").textContent = "Проверь ключ. В начале должно быть bf-, а дальше ещё 48 знаков."; return; }
+  loginPending=true;
+  const submit=$("loginForm").querySelector("[type=submit]");
+  submit.disabled=$("demo").disabled=true;
   try {
     const server = await serverUrl();
+    if(demo)return;
     await remember(key);
+    if(demo)return;
     auth = { server, key };
     $("loginKey").value = "";
     start();
   } catch { $("loginError").textContent = "Windows не сохранила ключ. Попробуй ещё раз."; }
+  finally {submit.disabled=$("demo").disabled=loginPending=false;}
 };
 
 let firstProbe=null, firstTimer, firstAvatar, firstTone, wizardPreview=false;
@@ -572,7 +581,7 @@ function connectStatus(){
 }
 function connect() {
   clearTimeout(wsTimer);
-  if(!auth)return;
+  if(demo||!auth)return;
   online=false;
   const relay=prefs.https||fallback;
   const mode=relay?"HTTPS":"WebSocket";
@@ -602,6 +611,7 @@ function connect() {
   socket.onclose = (e) => {
     if(ws!==socket)return;
     finishFirst();circleStop?.();discardRec();ws=null;online=false;clearTimeout(watchdog);
+    if(settingsOpen && settingsTab==="voice") closeModal();
     if(!prefs.https && !socket.manual){
       if(!relay){fallback=true;failures=0;}
       else if(++failures>=2){fallback=false;failures=0;}
@@ -615,11 +625,12 @@ function connect() {
     S.joinGeneration=(S.joinGeneration||0)+1;
     profilePending?.reject(Error("Нет связи. Проверь профиль после подключения."));
     if (e.code === 4003) {
+      auth=null;
       recovery();
       if (voice) { voice.leave(); voice = null; }
       S.room = null;musicLevel();callUI();clearMedia();seenBy.clear();
       closePop(); closeModal(); toggleFriends(false); S.me=null; S.users.clear(); S.channels=[]; S.text=null; S.rejoin=null; S.msgs.clear(); $("messages").replaceChildren(); $("msgInput").value="";
-      store.set("auth", null);store.set("archiveUid",null);wipeArchive();auth = null;
+      clearLogin();wipeArchive();
       netStatus("");return showLogin("Этот ключ не работает. Проверь его или попроси новый.");
     }
     if (voice) { voice.leave(); voice = null; }
@@ -634,7 +645,12 @@ function connect() {
 }
 setInterval(() => { if (online && ws?.readyState === 1 && !(ws instanceof Relay)) ws.send('{"t":"ping"}'); }, 12000);
 
-const send = (m) => { if(demo)return simulate(m); if (online && ws?.readyState === 1) ws.send(JSON.stringify(m)); };
+function send(m) {
+  if(!online)return false;
+  if(demo){simulate(m);return true;}
+  if(ws?.readyState!==1)return false;
+  try {ws.send(JSON.stringify(m));return true;} catch {return false;}
+}
 
 function rtc(op, body) {
   if(!online || !ws || ws.readyState!==1)return Promise.reject(Error("Нет связи с сервером"));
@@ -718,6 +734,7 @@ function onMessage(m) {
         list[i]=m.message;
       }
       if(S.text===m.message.channel)renderMessages("keep");
+      renderChannels();
       break;
     }
     case "seen":if(permitted(m.channel)){receipts(m.channel,[m]);if(S.text===m.channel&&m.uid!==S.me.id)renderMessages("keep");}break;
@@ -729,6 +746,7 @@ function onMessage(m) {
       const ids = new Set(cur.map((x) => x.id));
       S.msgs.set(m.channel, [...m.messages.filter((x) => !ids.has(x.id)), ...cur].sort((a, b) => a.id - b.id));
       S.more.set(m.channel, m.more);
+      renderChannels();
       if (m.channel === S.text) renderMessages(cur.length === 0 ? "bottom" : "keep");
       break;
     }
@@ -750,7 +768,7 @@ function onMessage(m) {
       else if(msg.user_id!==S.me.id) S.unread.set(msg.channel,(S.unread.get(msg.channel)||0)+1);
       if (!quiet(msg.channel)&& msg.user_id !== S.me.id && (document.hidden || msg.channel !== S.text)) {
         desk(user(msg.user_id).name+" · новое сообщение",msg.channel);
-        toast(`${isDm(msg.channel) ? "Лично от " : ""}${user(msg.user_id).name}: ${msg.text || "картинка"}`);
+        toast(`${isDm(msg.channel) ? "Лично от " : ""}${user(msg.user_id).name}: ${snippet(msg)}`);
       }
       renderChannels();
       break;
@@ -758,7 +776,7 @@ function onMessage(m) {
     case "msg_deleted":
       clearMedia();
       for (const list of S.msgs.values()) { const i = list.findIndex((x) => x.id === m.id); if (i >= 0) list.splice(i, 1); }
-      renderMessages("keep");
+      renderMessages("keep");renderChannels();
       break;
     case "typing":
       if (m.channel === S.text) { S.typing.set(m.user, Date.now()); renderTyping(); }
@@ -818,6 +836,7 @@ function announce() {
 async function joinRoom(roomId,rejoining=false,relayOnly=false) {
   if (!online) return recovery("Нет связи",connectStatus());
   ++captureGeneration;
+  if(settingsOpen && settingsTab==="voice")closeModal();
   if(demo)return previewCall(roomId);
   if(recording)return toast("Сначала заверши запись");
   circleStop?.();finishFirst();
@@ -908,6 +927,7 @@ async function joinRoom(roomId,rejoining=false,relayOnly=false) {
 }
 
 function leaveRoom(silent) {
+  if(settingsOpen && settingsTab==="voice")closeModal();
   ++captureGeneration;
   S.joinGeneration=(S.joinGeneration||0)+1; S.joinTarget=null; S.joining=false; S.retryRoom=null;
   if(online)recovery();
@@ -1116,6 +1136,7 @@ $("call").onclick=()=>{
   joinRoom(S.text);
 };
 const recentEvents=new Set(), histories=new Map();
+const snippet=message=>iconText(message).replace(/\|\|[\s\S]*?\|\|/g,"Скрытый текст");
 function endHistory(id){
   clearTimeout(histories.get(id)?.timer);
   histories.delete(id);
@@ -1156,9 +1177,9 @@ function renderChannels(){
   gl.replaceChildren();dl.replaceChildren();
   const match=$("filter").value.trim().toLocaleLowerCase();
   const row=(id,label,pic,sub)=>{
-    const n=S.unread.get(id), live=roomMembers(id).length;
+    const n=S.unread.get(id), live=online?roomMembers(id).length:0;
     const latest=S.msgs.get(id)?.filter(m=>!opt("hidden",m.id)).at(-1);
-    const preview=latest && !voice?.screen && (prefs.listPreview??demo)?((latest.user_id===S.me.id?"Ты: ":"")+iconText(latest)):sub;
+    const preview=latest && !voice?.screen && (prefs.listPreview??demo)?((latest.user_id===S.me.id?"Ты: ":"")+snippet(latest)):sub;
     return el("button",{
       class:"chan"+(S.text===id?" active":""),title:label+" · "+sub,
       "aria-current":S.text===id?"true":null, onclick:()=>openText(id)
@@ -1175,7 +1196,7 @@ function renderChannels(){
   $("groupTitle").classList.toggle("hidden",!gl.childNodes.length);
   for(const u of friends().filter(u=>!opt("archive",dmWith(u.id)) && (u.name+" @"+u.handle).toLocaleLowerCase().includes(match))
     .sort((a,b)=>inOrder(dmWith(a.id),dmWith(b.id))||(S.dms.get(dmWith(b.id))||0)-(S.dms.get(dmWith(a.id))||0))){
-    const av=avatar(u);if(S.presence[u.id])av.append(el("span",{class:"online"}));
+    const av=avatar(u);if(online&&S.presence[u.id])av.append(el("span",{class:"online"}));
     dl.append(row(dmWith(u.id),u.name,av,"@"+u.handle));
   }
   $("dmTitle").classList.toggle("hidden",!dl.childNodes.length);
@@ -1185,13 +1206,17 @@ function renderChannels(){
     !S.me?null:match?btn("Сбросить поиск",()=>{$("filter").value="";renderChannels();}):btn("Найти друзей",()=>toggleFriends(true)));
   const pending=[...S.users.values()].filter(u=>u.rel==="in"&&!u.gone).length;
   $("pending").textContent=String(pending);$("pending").classList.toggle("hidden",!pending);
-  const g=group(S.text), members=S.text ? roomMembers(S.text) : [];
+  const g=group(S.text), members=online && S.text ? roomMembers(S.text) : [];
+  if (S.me && isDm(S.text)) {
+    const peer=user(dmOther(S.text));
+    $("chanSubtitle").textContent="@"+peer.handle+" · "+(!online?"статус неизвестен":S.presence[peer.id]?"в сети":"не в сети");
+  }
   $("roomMenu").classList.toggle("hidden",!S.text);
   $("details").classList.toggle("hidden",!g);
   $("details").title=g?"Участники группы · "+g.members.length:"Участники группы";
   const call=$("call"), here=S.room && S.room===S.text;
   call.classList.toggle("hidden",!S.text || !S.privateChats || !!here);
-  call.disabled=S.joining;
+  call.disabled=S.joining||!online;
   call.replaceChildren(icon("phone"),S.joining?"Подключение…":demo?"Тест звонка":members.length?"Присоединиться":"Позвонить");
   const inCall=!!S.room;
   const peers=inCall?participants():members;
@@ -1343,7 +1368,7 @@ function renderMessages(scroll) {
   $("chanHash").replaceChildren(...(ch?[dm?avatar(peer):groupImage(ch)]:[]));
   $("chanName").textContent=ch?.name || "Чаты";
   $("chanName").title=ch?.name||"";
-  $("chanSubtitle").textContent=dm?"@"+peer.handle+" · "+(S.presence[peer.id]?"в сети":"не в сети"):ch?"Группа · участников "+ch.members.length:"";
+  $("chanSubtitle").textContent=dm?"@"+peer.handle+" · "+(!online?"статус неизвестен":S.presence[peer.id]?"в сети":"не в сети"):ch?"Группа · участников "+ch.members.length:"";
   $("composer").classList.toggle("hidden",!ch);
   $("msgInput").placeholder=dm?"Напиши что-нибудь…":"Напиши ребятам…";
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
@@ -1670,7 +1695,7 @@ function voiceControls(body) {
   async function refresh(){
     const {inputs,outputs}=await devices();
     if(!current())return;
-    inSel.replaceChildren(...opt(inputs,session?.settings.inputId||v.inputId));
+    inSel.replaceChildren(...opt(inputs,session?.settings.inputId||(probe?.test && probe.settings.inputId)||v.inputId));
     outSel.replaceChildren(...opt(outputs,session?.settings.outputId||v.outputId));
   }
   refresh();
@@ -1731,7 +1756,7 @@ function voiceControls(body) {
       const actual=await (session||probe).setOutput(requested);
       if(!current())return;
       v.outputId=actual||"default";outSel.value=v.outputId;
-      if(v.outputId!==requested)micHelp.textContent="Этот выход недоступен. Используется системный.";
+      micHelp.textContent=v.outputId===requested?"Выбран выход · "+outSel.selectedOptions[0].textContent:"Этот выход недоступен. Используется системный.";
       if(sfxCtx?.setSinkId)await sfxCtx.setSinkId(v.outputId==="default"?"":v.outputId).catch(()=>{});
       save();
     } finally {outSel.disabled=false;}
@@ -1824,8 +1849,20 @@ async function checkUpdate() {
 let compose=null, recording=null, captureGeneration=0, callSince=0, readTimer;
 const demoFiles=new Map(), mediaCache=new Map(), seenBy=new Map();
 const localKey=()=> "liquid."+(demo?"preview":S.me?.id);
-const local=()=>store.get(localKey(),{});
-function setLocal(k,v){const obj=local();obj[k]=v;store.set(localKey(),obj);}
+const unsaved=new Map();
+const local=()=>unsaved.get(localKey()) || store.get(localKey(),{});
+function setLocal(k,v){
+  const obj=local();obj[k]=v;
+  try{store.set(localKey(),obj);unsaved.delete(localKey());}
+  catch{unsaved.set(localKey(),obj);toast("Не хватает места. Последние изменения не сохранятся на устройстве.",6000);}
+}
+function clearLogin(){
+  auth=null;
+  try {
+    localStorage.removeItem(storageKey("auth"));
+    localStorage.removeItem(storageKey("archiveUid"));
+  } catch {toast("Хранилище недоступно. Проверь сохранённый вход после перезапуска.");}
+}
 const opt=(k,id=S.text)=>local()[k]?.includes(id);
 function flip(k,id){
  const values=new Set(local()[k]||[]);
@@ -2007,7 +2044,7 @@ function submitProfile(message) {
     };
     const pending=profilePending={kind:message.t,message,resolve:()=>done(ok),reject:e=>done(no,e)};
     const timer=setTimeout(()=>pending.reject(Error("Сервер не подтвердил изменения. Проверь профиль и повтори сохранение.")),12000);
-    try { send(message); } catch(error) { pending.reject(error); }
+    try { if(!send(message))pending.reject(Error("Нет связи. Изменения не отправлены.")); } catch(error) { pending.reject(error); }
   });
 }
 function verifyCard(){
@@ -2063,7 +2100,15 @@ function profileControls(){
     for(const c of [save,...controls])c.disabled=true;
     const account=auth, current=()=>stage.isConnected && account===auth && u.id===S.me?.id && online;
     try{
+      const checkCurrent=()=>{
+        const latest=user(u.id);
+        if(["frame","badge","pic","banner","bio","color","hidden"].some(k=>(u[k]||"")!==(latest[k]||"")))
+          throw Error("Профиль изменён в другом окне. Открой его заново, чтобы сохранить актуальные настройки видимости.");
+      };
+      checkCurrent();
       const changedName=label!==u.name||nick!==u.handle;
+      const latest=user(u.id);
+      if(changedName && (latest.name!==u.name||latest.handle!==u.handle))throw Error("Имя уже изменилось. Открой профиль заново.");
       const card={t:"card",pic:u.pic,banner:u.banner,frame:frame.value,badge:badge.value,bio:bio.value,color:color.value,hidden:hidden.checked};
       if(pic)card.pic=await uploadAsset(pic);
       if(!current())return;
@@ -2072,7 +2117,7 @@ function profileControls(){
       if(changedName)await submitProfile({t:"profile",name:label,handle:nick});
       if(!current())return;
       const hasCardChanges=!!pic||!!banner||["frame","badge","bio","color"].some(k=>(u[k]||"")!==card[k])||!!u.hidden!==card.hidden;
-      if(hasCardChanges)await submitProfile(card);
+      if(hasCardChanges){checkCurrent();await submitProfile(card);}
       if(!current())return;
       prefs.status=status.value.trim();
       if(demo)await rememberDemoProfile();
@@ -2087,7 +2132,7 @@ function profileControls(){
     if(demo)return location.reload();
     if(!confirm("Выйти из Zareg на этом компьютере? Для входа понадобится ключ."))return;
     if(voice)leaveRoom(true);
-    store.set("auth",null);store.set("archiveUid",null);wipeArchive().finally(()=>location.reload());
+    clearLogin();wipeArchive().finally(()=>location.reload());
   },"pill danger");
   return [
     stage,
@@ -2194,8 +2239,8 @@ function post(payload){
  if(compose&&!networkRequired())return;
  if(compose?.kind==="edit"){
   if(payload.image||payload.sticker)return toast("Закончи правку сообщения");
-  send({t:"change",action:"edit",id:compose.m.id,text:payload.text});
- }else send({t:"send",channel:S.text,reply:compose?.m.id,...payload});
+  if(!send({t:"change",action:"edit",id:compose.m.id,text:payload.text}))return toast("Связь прервалась. Правка не отправлена.");
+ }else if(!send({t:"send",channel:S.text,reply:compose?.m.id,...payload}))return toast("Сообщение не отправлено. Текст остался в поле ввода.");
  cancelCompose();$("msgInput").value="";draft();
 }
 function closeActions(){
@@ -2503,6 +2548,7 @@ async function rememberDemoProfile(){
   store.set("demoProfile",{name,handle,bio,hidden,color,frame,badge,pic,banner,images});
 }
 function enterDemo() {
+  if(loginPending||auth)return;
   if(!demo){
     demo=true;prefs=loadPreferences();
   }
@@ -2763,9 +2809,12 @@ addEventListener("pagehide",()=>{if(!demo)invoke("duck_music",{active:false}).ca
 function playFX(m){
  if(!prefs.sounds||prefs.deaf||prefs.muteFX)return;
  if(m.sound&&/^data:audio\/(mpeg|webm|wav|ogg);base64,[A-Za-z0-9+/=]+$/.test(m.sound)){
-   const player=new Audio(m.sound);player.volume=Math.min(.55,prefs.soundVol??.5);
+   const url=URL.createObjectURL(dataBlob(m.sound)),player=new Audio(url);
+   player.volume=Math.min(.32,prefs.soundVol*.42);
+   const item={stop:()=>{player.pause();URL.revokeObjectURL(url);activeEffects.delete(item);}};
+   player.onended=item.stop;activeEffects.add(item);
    if(prefs.voice.outputId&&player.setSinkId)player.setSinkId(prefs.voice.outputId==="default"?"":prefs.voice.outputId).catch(()=>{});
-   player.play().catch(()=>{});setTimeout(()=>player.pause(),4500);
+   player.play().catch(item.stop);setTimeout(item.stop,4500);
  }else if(["pop","bell","win"].includes(m.effect))sfx({pop:"msg",bell:"watch",win:"join"}[m.effect]);
 }
 function soundboard(){

@@ -24,10 +24,23 @@ jobs:
           sparse-checkout: app/ui
       - name: Test UI and local media without any production service
         run: |
-          npm install --prefix tools --no-save --ignore-scripts playwright@1.56.1
+          npm install --prefix tools --no-save --ignore-scripts playwright@1.56.1 esbuild@0.25.12
           node tools/preview-original.mjs
           node tools/ui-browser.mjs
           node tools/media-browser.mjs
+      - name: Assemble and verify self-contained preview
+        run: |
+          node tools/package-preview.mjs html
+          node tools/packed-browser.mjs html
+          cd target/preview11 && sha256sum Zareg-Preview.html > SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Zareg-offline-HTML
+          path: |
+            target/preview11/Zareg-Preview.html
+            target/preview11/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -35,3 +48,52 @@ jobs:
           path: evidence/
           if-no-files-found: error
           retention-days: 14
+
+  windows:
+    if: contains(github.event.head_commit.message, '[windows-preview]')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target\windows-build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Prepare isolated preview workspace
+        run: |
+          node tools/package-preview.mjs windows
+          npm install --prefix tools --no-save --ignore-scripts playwright@1.56.1
+      - name: Rust client tests
+        run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml
+      - name: Portable offline build
+        working-directory: target/preview11/app
+        run: npx --yes @tauri-apps/cli@2.13.1 build --no-bundle -- --locked
+      - name: Collect files
+        shell: pwsh
+        run: |
+          $dest = "target/preview11/portable"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item -LiteralPath "target/windows-build/release/bonfire.exe" -Destination "$dest/Zareg Preview.exe"
+          Get-ChildItem -LiteralPath "target/windows-build/release" -Filter "*.dll" | Copy-Item -Destination $dest
+          Copy-Item -LiteralPath "PREVIEW.md" -Destination $dest
+          Push-Location $dest
+          Get-ChildItem -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } | Tee-Object -FilePath SHA256SUMS.txt
+          Pop-Location
+      - name: Launch portable preview in hosted WebView2
+        run: node tools/packed-browser.mjs windows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && hashFiles('target/preview11/portable/*.exe') != ''
+        with:
+          name: Zareg-Preview-Windows-x64
+          path: target/preview11/portable/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && hashFiles('evidence/*.png') != ''
+        with:
+          name: Windows-WebView2-smoke
+          path: evidence/
+          retention-days: 30

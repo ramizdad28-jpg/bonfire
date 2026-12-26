@@ -24,7 +24,7 @@ export function contrast(a,b) {
   const x = luminance(a), y = luminance(b);
   return (Math.max(x,y)+.05) / (Math.min(x,y)+.05);
 }
-export const foreground = bg => contrast(bg,"#101217") > contrast(bg,"#ffffff") ? "#101217" : "#ffffff";
+export const foreground = bg => contrast(bg,"#000000") > contrast(bg,"#ffffff") ? "#000000" : "#ffffff";
 
 const paths = {
   chat:"M20 14a4 4 0 0 1-4 4H9l-5 3V7a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4z M8 9h8 M8 13h5",
