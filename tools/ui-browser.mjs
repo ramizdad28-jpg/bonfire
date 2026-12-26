@@ -53,7 +53,7 @@ try {
   await click("#callMic");
   assert.match(await text("#callMic"),/Включить/);
   await click("#dmList .chan");assert.match(await text("#callLocation"),/После девяти/);
-  await click("#callLocation");assert.match(await text("#chanName"),/После девяти/);
+  assert.equal(await visible("#goToCall"),true);await click("#goToCall");assert.match(await text("#chanName"),/После девяти/);
   await click("#leaveBtn");
   await click("#micBtn");
   await settings("profile");await snap("after-profile");
@@ -64,7 +64,10 @@ try {
   assert.equal(await text("#meName"),"Ника");
   await settings("voice");await page.evaluate(()=>document.querySelector("#toast").classList.add("hidden"));await snap("after-settings");
   assert.equal(await text("#testMic"),"Проверить микрофон");
-  await tab("sounds");await snap("sound",false);
+  await tab("sounds");await snap("sound");
+  assert.ok(await page.isChecked("#winterRing"));
+  await click("#winterRing");
+  assert.match(await text("#winterStatus"),/обычный рингтон/);
   await tab("look");assert.equal(await page.locator(".swatch").count(),12);
   await snap("themes",false);
   const ratios=[];
@@ -160,6 +163,7 @@ try {
   await close();
   await page.reload();await click("#demo");
   await settings("sounds");assert.equal(await page.locator("#sectionBody .check input").first().isChecked(),false);
+  assert.equal(await page.isChecked("#winterRing"),false);
   await close();
   console.log("PASS archive isolation, avatar cancel, crop and reload, microphone denied -> FAQ -> granted, sounds persisted");
   const prior=await page.locator(".msg").count();
@@ -179,7 +183,8 @@ try {
       await snap("compact");
       await click("#connection");
       await page.getByText("Показать обрыв связи",{exact:true}).click();
-      await snap("compact-error");await click("#abandon");await click("#retry");
+      await snap("compact-error");await click("#abandon");
+      assert.equal(await visible("#recovery"),false);
       assert.equal(await visible("#callBoard"),false);
       continue;
     }

@@ -130,7 +130,7 @@
           <input id="searchInput" placeholder="Поиск в чатах" aria-label="Поиск в чатах"></label><button class="pill hidden" id="call"></button><button class="icon hidden" id="roomMenu" data-icon="more" aria-label="Меню чата" title="Меню чата"></button>
       </div>
       <section id="callPanel" class="hidden" aria-label="Текущий звонок">
-        <div class="callLine"><button id="callLocation" class="plain"></button><span id="callHint" role="status"></span>
+        <div class="callLine"><button id="callLocation" class="plain"></button><span id="callHint" role="status"></span><button class="pill hidden" id="goToCall">Вернуться к звонку</button>
           <button class="icon" id="foldCall" data-icon="chevron" title="Свернуть участников" aria-label="Свернуть участников"></button>
         </div>
         <div id="live" class="hidden"></div>
@@ -153,6 +153,7 @@
       </div>
       <div id="pinned" class="hidden"></div><div class="messages" id="messages"></div>
       <div class="typing muted tiny" id="typing"></div>
+      <div id="deliveryNotice" class="hidden" role="status"><span class="grow" id="deliveryCount"></span><button type="button" class="pill" id="reviewDelivery">Проверить отправку</button></div>
       <div id="composeHint" class="hidden"></div><form class="composer" id="composer">
         <button type="button" class="icon" id="attachBtn" aria-label="Прикрепить файл"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
         <input type="file" id="fileInput" multiple hidden>

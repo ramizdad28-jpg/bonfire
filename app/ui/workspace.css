@@ -123,6 +123,15 @@
 #app #callPanel{background:var(--solid);padding:10px 20px 14px;flex-shrink:0;border-bottom:1px solid var(--rule)}
 .callLine{display:flex;align-items:center;gap:12px}
 #app #callLocation{padding:1px 0;color:var(--ink);font-weight:650;font-size:15px;display:block}
+#app #deliveryNotice{display:flex;align-items:center;gap:12px;width:min(980px,calc(100% - 24px));margin:0 auto 6px;padding:6px 12px;background:var(--alert);color:var(--error);border-radius:12px;font-size:14px;flex-shrink:0}
+#deliveryReview{display:grid;gap:12px;min-width:0}
+#deliveryReview .tile{min-width:0;overflow-wrap:anywhere}
+.reviewText{white-space:pre-wrap;max-height:9em;overflow:auto;user-select:text;line-height:1.55}
+#app #goToCall{flex:none;padding:5px 10px}
+#app .seasonCard{display:grid;gap:12px;padding:14px 16px;border:1px solid var(--rule);background:var(--raised);border-radius:16px}
+#app .seasonCard p{margin:0;line-height:1.55}
+#app .seasonCard .inSeason{font-weight:550;color:var(--ink)}
+#app .seasonCard .check{margin:0}
 #callHint{color:var(--dim);font-size:13px;flex:none}
 #app #foldCall{margin-left:auto;width:28px;height:26px}
 #app #live{display:flex;align-items:stretch;gap:10px;margin:9px 0 0;padding:0;max-height:184px;overflow:auto;background:none;scrollbar-width:thin}

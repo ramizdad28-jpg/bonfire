@@ -542,11 +542,17 @@ export class Hub extends DurableObject {
           ws.closed=code;this.polls.delete(sid);ws.wake?.();this.left(ws);
         }
       };
-      await this.webSocketMessage(ws,JSON.stringify({t:"hello",key,groups:true,privateMedia:true}));
-      if(!ws.data.user||ws.closed)return reply({},401);
-      for(const old of this.polls.values())if(old.data.user?.id===ws.data.user.id&&old.client===req.client)old.close(1001);
-      ws.client=String(req.client||"").slice(0,64);
+      // Register before the asynchronous handshake so two overlapping opens
+      // can see each other's authenticated session. Unauthenticated entries
+      // are always filtered by sockets().
       this.polls.set(sid,ws);
+      try {
+        await this.webSocketMessage(ws,JSON.stringify({t:"hello",key,client:req.client,epoch:req.epoch,groups:true,privateMedia:true}));
+      } catch(e) { ws.close(1011);throw e; }
+      if(!ws.data.user||ws.closed){
+        ws.close(1001);
+        return reply({},ws.closed===4003?401:410);
+      }
       return reply({sid});
     }
     const ws=this.polls.get(bearer(request));
@@ -598,11 +604,32 @@ export class Hub extends DurableObject {
     try { m = JSON.parse(raw); } catch { return; }
     const a = ws.deserializeAttachment() || {};
     if (!a.user) {
-      if (m.t !== "hello") return ws.close(4001, "auth");
+      if (m.t !== "hello" || a.replaced) return ws.close(4001, "auth");
       const user = await this.userByKey(m.key);
       if (!user) { this.send(ws, { t: "error", fatal: true, error: "ключ не подходит" }); return ws.close(4003, "bad key"); }
       user.owner = !!user.owner;
-      ws.serializeAttachment({ user, groups:m.groups===true, loginHash: await sha256(m.key), privateMedia: m.privateMedia === true, room: null, session: null, tracks: [], status: "" });
+      const loginHash=await sha256(m.key);
+      const client=typeof m.client==="string"&&/^[A-Za-z0-9_-]{1,64}$/.test(m.client)?m.client:null;
+      const epoch=Number.isSafeInteger(m.epoch)&&m.epoch>0?m.epoch:0;
+      // Retire only a previous transport of this window. A separate window
+      // has its own random client ID, even when signed into the same account.
+      if(client){
+        const stale=[];
+        for(const old of this.sockets()){
+          const prev=old.deserializeAttachment();
+          if(old===ws||prev.user.id!==user.id||prev.client!==client)continue;
+          if(epoch && prev.epoch>=epoch){
+            ws.serializeAttachment({user:null,replaced:true});
+            return ws.close(4000,"outdated connection");
+          }
+          stale.push(old);
+        }
+        for(const old of stale){
+          old.serializeAttachment({user:null,replaced:true});
+          try{old.close(4000,"reconnected");}catch{}
+        }
+      }
+      ws.serializeAttachment({ user, client, epoch, groups:m.groups===true, loginHash, privateMedia: m.privateMedia === true, room: null, session: null, tracks: [], status: "" });
       this.sql.exec("UPDATE users SET last_seen = ? WHERE id = ?", Date.now(), user.id);
       this.send(ws, { t: "ready", one:true, liquid:true, cardGuard:true, writeReceipt:true, me: user, users: this.usersList(user.id), channels: [], privateChats:true, groups:m.groups===true ? this.groupsFor(user.id) : [],
         presence: this.presenceFor(user.id), dms: this.myDms(user.id).filter((d) => this.isFriend(user.id, d.channel.split(":").find((x) => x !== "dm" && x !== user.id))), realtime: !!this.env.REALTIME_APP_SECRET && this.env.REALTIME_APP_ID !== "CHANGE-ME" });
@@ -667,6 +694,11 @@ export class Hub extends DurableObject {
         case "card":{
           // A card edit must not restore stale privacy or artwork from another window.
           // Read/compare/write synchronously in this Durable Object, with no RPC in between.
+          if(!m.expected && !m.hidden && this.sql.exec("SELECT hidden FROM cards WHERE uid=?",user.id).toArray()[0]?.hidden){
+            // A legacy full-card update cannot prove an intent to unhide.
+            this.send(ws,{t:"error",error:"Видимость не изменена. Обнови клиент и открой профиль заново."});
+            return this.send(ws,{t:"users",users:this.usersList(user.id)});
+          }
           if(m.expected){
             const current=this.sql.exec(`SELECT u.color,c.bio,c.pic,c.banner,c.hidden,f.frame,f.badge
               FROM users u LEFT JOIN cards c ON c.uid=u.id LEFT JOIN flair f ON f.uid=u.id
@@ -784,7 +816,12 @@ export class Hub extends DurableObject {
         case "status":
           a.status = String(m.status || "").slice(0,60).replace(/[\uD800-\uDBFF]$/,"");
           a.statusAt=Date.now();
-          ws.serializeAttachment(a);
+          // Keep the latest status in the active windows. Closing one of
+          // them must not resurrect text that the user just removed.
+          for(const other of this.sockets()){
+            const current=other.deserializeAttachment();
+            if(current.user.id===user.id)other.serializeAttachment({...current,status:a.status,statusAt:a.statusAt});
+          }
           return this.broadcastPresence();
         case "voice": {
           // Состояние голоса: комната, сессия SFU, опубликованные дорожки, микрофон, экран.

@@ -353,3 +353,48 @@ test("write receipt returns only to the sender after commit, never to the other 
   await post(1,{t:"change",action:"edit",id:receipt.id,ref:"b-125",text:"forbidden"});
   assert.equal(sockets[1].log.some(e=>e.t==="written"),false);
 });
+
+test("reconnect retires a delayed WebSocket before HTTPS publishes the new microphone",async()=>{
+  const {hub,sockets,a,b,ch,post}=await versionOne();
+  const client="test-window";
+  const old=sockets[0];
+  old.serializeAttachment({...old.deserializeAttachment(),client,epoch:1,scope:ch,room:ch,session:"stale",muted:false,tracks:[{name:"old"}]});
+  let closed=0;
+  old.close=code=>{closed=code;}; // No webSocketClose callback yet.
+  sockets[1].serializeAttachment({...sockets[1].deserializeAttachment(),client,epoch:1,scope:ch,room:ch,session:"peer"});
+  const parallel=structuredClone(old.deserializeAttachment());
+  parallel.client="other-window";parallel.room=null;
+  sockets.push({deserializeAttachment:()=>structuredClone(parallel),send(){}});
+  assert.equal(hub.presenceFor(b.id)[a.id].session,"stale");
+  const open=epoch=>hub.relay(new Request("https://example.invalid/api/relay",{
+    method:"POST",headers:{authorization:"Bearer "+one},body:JSON.stringify({op:"open",client,epoch})
+  }));
+  const r=await open(2);assert.equal(r.status,200);
+  const current=hub.polls.get((await r.json()).sid);
+  assert.equal(closed,4000);assert.equal(old.deserializeAttachment().user,null);
+  assert.ok(sockets[1].deserializeAttachment().user);assert.ok(sockets[2].deserializeAttachment().user);
+  current.serializeAttachment({...current.deserializeAttachment(),scope:ch,session:"fresh"});
+  await hub.webSocketMessage(current,JSON.stringify({t:"voice",room:ch,session:"fresh",muted:true,tracks:[{name:"current"}]}));
+  const present=hub.presenceFor(b.id)[a.id];
+  assert.equal(present.session,"fresh");assert.equal(present.muted,true);assert.equal(present.tracks[0].name,"current");
+  assert.equal((await open(1)).status,410);
+  await hub.webSocketClose(old);
+  assert.equal(hub.presenceFor(b.id)[a.id].session,"fresh");
+  current.close(1000);
+});
+test("a legacy full-card update cannot silently reveal presence",async()=>{
+  const {a,b,hub,sockets,post}=await versionOne();
+  await post(0,{t:"card",color:a.color,hidden:true});
+  await post(0,{t:"card",color:a.color,hidden:false,bio:"legacy edit"});
+  assert.equal(hub.presenceFor(b.id)[a.id],undefined);
+  assert.match(sockets[0].log.findLast(m=>m.t==="error").error,/Видимость/);
+});
+test("closing the window where a status was cleared cannot restore the old text",async()=>{
+  const {a,b,hub,sockets,post}=await versionOne();
+  let other=sockets[0].deserializeAttachment();
+  sockets.push({deserializeAttachment:()=>structuredClone(other),serializeAttachment:v=>{other=structuredClone(v);},send(){}});
+  await post(0,{t:"status",status:"прежний"});
+  await post(2,{t:"status",status:""});
+  hub.left(sockets[2]);
+  assert.equal(hub.presenceFor(b.id)[a.id].status,"");
+});

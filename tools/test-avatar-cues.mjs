@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { cropRect } from "../app/ui/avatar.js";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
-import { playCallCue } from "../app/ui/call-cues.js";
+import { playCallCue, winterSeason, callCueName } from "../app/ui/call-cues.js";
 
 test("the avatar starts centered and clamps at each edge", () => {
   assert.deepEqual(cropRect(840,480,1), {x:180,y:0,size:480});
@@ -33,9 +33,25 @@ function cueData(name) {
   return b.subarray(44);
 }
 
-test("both call cues have quiet peaks, clean loop boundaries and a pause", () => {
+test("annual New Year ringtone uses local dates, not the UTC year",()=>{
+  for(const zone of ["Europe/Moscow","America/Los_Angeles","Pacific/Kiritimati"]){
+    const previous=process.env.TZ;
+    try{
+      process.env.TZ=zone;
+      for(const [month,day,hour,min,yes] of [[11,19,23,59,false],[11,20,0,0,true],[11,31,23,59,true],
+        [0,1,0,0,true],[0,20,23,59,true],[0,21,0,0,false],[5,20,12,30,false]]){
+        const date=new Date(month===11?2026:2027,month,day,hour,min);
+        assert.equal(winterSeason(date),yes);
+        assert.equal(callCueName(true,undefined,date),yes?"incoming-winter":"incoming");
+        assert.equal(callCueName(true,false,date),"incoming");
+        assert.equal(callCueName(false,true,date),"outgoing");
+      }
+    }finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
+  }
+});
+test("all call cues have quiet peaks, clean loop boundaries and a pause", () => {
   const levels = [];
-  for (const name of ["incoming","outgoing"]) {
+  for (const name of ["incoming","outgoing","incoming-winter"]) {
     const data=cueData(name);
     let sum=0,peak=0,cross=0;
     for (let i=0;i<data.length;i+=4) {
@@ -50,9 +66,15 @@ test("both call cues have quiet peaks, clean loop boundaries and a pause", () =>
     assert.ok(2*cross/sum>.65,"should remain clear in mono");
     assert.ok(data.subarray(0,24000*4*.01).every(v=>v===0));
     assert.ok(data.subarray(-24000*4*.45).every(v=>v===0));
-    levels.push(Math.sqrt(sum/(data.length/2)));
+    const level=Math.sqrt(sum/(data.length/2));
+    const repeated=Buffer.concat(Array(6).fill(data));
+    for(let i=1;i<=5;i++)for(let ch=0;ch<4;ch+=2)
+      assert.equal(repeated.readInt16LE(data.length*i+ch)-repeated.readInt16LE(data.length*i-4+ch),0);
+    console.log("Cue",name,duration+"s",Math.round(200*Math.log10(level))/10,"dBFS RMS, peak",Math.round(200*Math.log10(peak))/10,"dBFS, 5 clean joins");
+    levels.push(level);
   }
   assert.ok(levels[0]>levels[1] && levels[1]>.01);
+  assert.ok(Math.abs(20*Math.log10(levels[0]/levels[2]))<=1.5);
 });
 
 test("preview plays once, ringing uses the audio clock, cancellation is safe during loading", async t => {

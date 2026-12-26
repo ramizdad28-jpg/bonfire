@@ -2,10 +2,11 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import vm from "node:vm";
+import {PendingWrites} from "../app/ui/delivery.js";
 import {Relay} from "../app/ui/relay.js";
 
 const src=readFileSync(new URL("../app/ui/app.js",import.meta.url),"utf8");
-const network=src.slice(src.indexOf("const clientId="),src.indexOf("function rtc("));
+const network=src.slice(src.indexOf("const writes=new PendingWrites"),src.indexOf("function rtc("));
 function setup(){
   let next=0;
   const timers=new Map();
@@ -16,7 +17,7 @@ function setup(){
     close(){this.readyState=3;this.onclose({code:1000});}
   }
   const ctx=vm.createContext({
-    crypto,WebSocket,Relay,auth:{server:"https://example.invalid",key:"test"},
+    crypto,WebSocket,Relay,PendingWrites,renderDelivery(){},auth:{server:"https://example.invalid",key:"test"},
     prefs:{},ws:null,wsTimer:null,wsBackoff:1000,voice:null,rpcWait:new Map(),S:{speaking:new Set()},demo:false,settingsOpen:false,sfx(){},profilePending:null,titleOf:id=>id,
     $:()=>({classList:{toggle(){}},dataset:{},replaceChildren(){}}),closePop(){},closeModal(){},toggleFriends(){},clearLogin(){},wipeArchive(){},clearMedia(){},seenBy:new Map(),showLogin(){},finishFirst(){},circleStop:null,musicLevel(){},callUI(){},discardRec(){},endRing(){},stopWatching(){},renderAll(){},onMessage(){},
     setInterval(){},invoke(){return new Promise(()=>{});},

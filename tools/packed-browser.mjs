@@ -56,11 +56,11 @@ try{
       AudioBufferSourceNode.prototype.start=function(...args){starts.push(this.buffer?.duration);return original.apply(this,args);};
       const tap=selector=>document.querySelector(selector).click();
       tap("#settingsBtn");tap('[data-tab="sounds"]');
-      const buttons=[...document.querySelectorAll("#sectionBody button")].filter(b=>b.textContent.includes("Входящий")||b.textContent.includes("Исходящий")||b.title?.includes("Прослушать")||b.getAttribute("aria-label")?.startsWith("Прослушать"));
+      const buttons=[...document.querySelectorAll("#sectionBody button")].filter(b=>b.textContent.includes("Входящий")||b.textContent.includes("Новогодний")||b.textContent.includes("Исходящий")||b.title?.includes("Прослушать")||b.getAttribute("aria-label")?.startsWith("Прослушать"));
       for(const b of buttons){b.click();await new Promise(r=>setTimeout(r,200));}
       return starts;
     });
-    assert.ok(events.length>=9,JSON.stringify(events));
+    assert.ok(events.length>=10,JSON.stringify(events));
     console.log("Offline Web Audio starts",events);
     await page.reload();await page.click("#demo");
     assert.equal(await page.getAttribute("html","data-theme"),"ocean");

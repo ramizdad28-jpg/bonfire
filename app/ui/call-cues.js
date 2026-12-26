@@ -1,9 +1,18 @@
-// Both cues are local stereo recordings. Keep the decoded samples across calls,
+// All call cues are local stereo recordings. Keep the decoded samples across calls,
 // but give each playback its own output device, gain and lifetime.
 const decoded = new Map();
 
-async function loadCue(ctx, incoming) {
-  const name = incoming ? "incoming" : "outgoing";
+// Local calendar days, including both boundaries. Compute at each call so
+// crossing midnight or changing time zones does not require restarting.
+export function winterSeason(date=new Date()) {
+  const month=date.getMonth(),day=date.getDate();
+  return (month===11 && day>=20)||(month===0 && day<=20);
+}
+export function callCueName(incoming,winter,date=new Date()){
+  if(!incoming)return "outgoing";
+  return (winter??winterSeason(date))?"incoming-winter":"incoming";
+}
+async function loadCue(ctx, name) {
   const key = name + ":" + ctx.sampleRate;
   if (!decoded.has(key)) {
     const packed = globalThis.zaregWav?.[name+".wav"];
@@ -18,7 +27,7 @@ async function loadCue(ctx, incoming) {
   return decoded.get(key);
 }
 
-export function playCallCue(incoming, {volume, output, seconds, onError}) {
+export function playCallCue(incoming, {volume, output, seconds, onError, winter=false, onFallback}) {
   const ctx = new AudioContext();
   const source = ctx.createBufferSource();
   const gain = ctx.createGain();
@@ -54,7 +63,15 @@ export function playCallCue(incoming, {volume, output, seconds, onError}) {
     if (stopped) return;
     if (ctx.state === "suspended") await ctx.resume();
     if (stopped) return;
-    const cue = await loadCue(ctx, incoming);
+    const name=callCueName(incoming,winter);
+    let cue;
+    try{cue=await loadCue(ctx,name);}
+    catch(error){
+      if(stopped)return;
+      if(name!=="incoming-winter")throw error;
+      cue=await loadCue(ctx,"incoming");
+      if(!stopped)onFallback?.();
+    }
     if (stopped) return;
     source.buffer = cue;
     if (seconds) {

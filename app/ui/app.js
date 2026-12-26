@@ -1,7 +1,8 @@
 import { designs, themeTokens, contrast, foreground, icon, guide } from "./workspace.js";
+import { PendingWrites } from "./delivery.js";
 import { Relay } from "./relay.js";
 import { cropAvatar } from "./avatar.js";
-import { playCallCue } from "./call-cues.js";
+import { playCallCue, winterSeason } from "./call-cues.js";
 import { Voice } from "./voice.js";
 
 // ---------- окружение ----------
@@ -45,7 +46,7 @@ function loadPreferences() {
   const saved = store.get("prefs", {});
   return Object.assign({
     showGame:!demo, pttCode:"KeyV", pttVk:0x56, pttLabel:"V", channel:null, quality:"detail", status:"",
-    ringtone:true, sounds:true, soundVol:.8, pttClick:false, msgSound:true
+    ringtone:true, winterRing:true, sounds:true, soundVol:.8, pttClick:false, msgSound:true
   }, saved, { voice: saved.voice || {}, volumes: saved.volumes || {},
     soundVol:Math.max(0,Math.min(1,Number(saved.soundVol??.8))) });
 }
@@ -228,9 +229,10 @@ let ringing=null, sample=null;
 function ringVolume(){
   return Math.min(1,Math.max(0,prefs.soundVol??.8)) * Math.min(1,Math.max(0,prefs.ringLevel??.8));
 }
-function playChime(incoming, seconds) {
+function playChime(incoming, seconds, winter=prefs.winterRing!==false && winterSeason()) {
   return playCallCue(incoming, {
-    seconds, volume:ringVolume(), output:prefs.voice?.outputId,
+    seconds, winter, volume:ringVolume(), output:prefs.voice?.outputId,
+    onFallback:()=>toast("Новогодний файл недоступен. Звучит обычный рингтон."),
     onError:()=>toast("Не слышно звонка? Проверь вывод звука в настройках.")
   });
 }
@@ -247,10 +249,10 @@ function ringControl(){
     }});
   return el("label",{},wrap("Громкость рингтона",value),level);
 }
-function previewChime(incoming=true){
+function previewChime(incoming=true,winter=false){
   if(!prefs.sounds || !prefs.soundVol || prefs.deaf)return toast("Включи звуки и проверь громкость.");
   if(ringing)return;
-  stopEffects();sample?.();sample=playChime(incoming);
+  stopEffects();sample?.();sample=playChime(incoming,undefined,winter);
 }
 function endRing(){
   if(!ringing)return;
@@ -451,6 +453,7 @@ $("setupForm").onsubmit=e=>{
 async function firstPhoto(){
   const file=firstAvatar;firstAvatar=null;
   if(!file||!S.liquid)return;
+  if(!demo&&!S.cardGuard)return toast("Добавь аватар в профиле. У сервера нет проверки одновременных изменений.",6000);
   try{
     const uid=S.me.id,pic=await uploadAsset(file);
     if(S.me?.id===uid){
@@ -488,8 +491,9 @@ function start() {
   connect();
 }
 
+const writes=new PendingWrites(renderDelivery);
 const clientId=crypto.randomUUID();
-let fallback=false, failures=0, online=false, voiceRetry=0;
+let connectionEpoch=0, fallback=false, failures=0, online=false, voiceRetry=0;
 function netStatus(text) {
   $("serverName").textContent=text || (prefs.https ? "Только HTTPS" : "Связь · Авто");
   if ($("networkStatus")) $("networkStatus").textContent=$("serverName").textContent;
@@ -597,7 +601,7 @@ function connect() {
   }
   function arm(ms){clearTimeout(watchdog);watchdog=setTimeout(timeout,ms);}
   arm(relay?26000:8500);
-  socket.onopen=()=>{if(ws===socket)socket.send(JSON.stringify({t:"hello",key:auth.key,privateMedia:true,groups:true}));};
+  socket.onopen=()=>{if(ws===socket)socket.send(JSON.stringify({t:"hello",key:auth.key,client:clientId,epoch:++connectionEpoch,privateMedia:true,groups:true}));};
   socket.onmessage=e=>{
     if(ws!==socket)return;
     const m=JSON.parse(e.data);
@@ -613,6 +617,7 @@ function connect() {
     if(ws!==socket)return;
     finishFirst();circleStop?.();discardRec();ws=null;online=false;clearTimeout(watchdog);
     if(settingsOpen && settingsTab==="voice") closeModal();
+    if(e.code!==4003)writes.interrupt();
     if(e.code===4003){fallback=false;failures=0;wsBackoff=1000;}
     else if(!prefs.https && !socket.manual){
       if(!relay){fallback=true;failures=0;}
@@ -668,6 +673,7 @@ function onMessage(m) {
   switch (m.t) {
     case "ready": {
       wsBackoff = 1000;
+      const previousChannel=S.me?.id===m.me.id?S.text:null;
       if (!demo && m.me?.id) {
         try { Object.assign(prefs,activityFor(m.me.id)); }
         catch {
@@ -683,8 +689,11 @@ function onMessage(m) {
       S.dms = new Map((m.dms || []).map((d) => [d.channel, d.ts]));
       S.text = permitted(prefs.channel) ? prefs.channel : null;appearance();
       S.msgs.clear(); recentEvents.clear(); clearHistoryRequests();
-      compose=null; $("composeHint").classList.add("hidden");
-      $("msgInput").value=local().drafts?.[S.text]||"";
+      writes.retain(S.me.id,permitted);
+      if(!S.text || S.text!==previousChannel){
+        compose=null; $("composeHint").classList.add("hidden");
+        $("msgInput").value=local().drafts?.[S.text]||"";
+      }
       if(S.text) requestHistory(S.text);
       if(!S.privateChats) $("serverName").textContent="· Пока работает только личка";
       lastGame=null;updateGame();
@@ -734,8 +743,10 @@ function onMessage(m) {
     case "call_event":callEvent(m);break;
     case "pins":showPins(m);break;
     case "plan":showPlan(m.list);break;
+    case "written": writes.finish(m.ref);break;
     case "changed":{
       if(!permitted(m.message.channel))break;
+      writes.echo("changed",m.message);
       const list=S.msgs.get(m.message.channel)||[],i=list.findIndex(x=>x.id===m.message.id);
       if(i>=0){
         const r=meta(m.message).reactions||{},old=meta(list[i]).reactions||{};
@@ -764,6 +775,7 @@ function onMessage(m) {
       if(!permitted(msg.channel))break;
       const eventId=msg.channel+"/"+msg.id;
       if(recentEvents.has(eventId) || S.msgs.get(msg.channel)?.some(row=>row.id===msg.id)) break;
+      writes.echo("msg",msg);
       recentEvents.add(eventId);
       if(recentEvents.size>1500) recentEvents.delete(recentEvents.values().next().value);
       if(group(msg.channel)) group(msg.channel).ts=msg.ts;
@@ -1112,10 +1124,11 @@ const group = id => S.channels.find(c=>c.id===id);
 const permitted = id => isDm(id) ? friends().some(u=>dmWith(u.id)===id) : !!group(id);
 const titleOf = id => isDm(id) ? user(dmOther(id)).name : group(id)?.name;
 function reconcile() {
+  writes.retain(S.me?.id,permitted);
   if(ringing&&!permitted(ringing.room))endRing();
   for (const map of [S.dms,S.msgs,S.unread,S.more]) for (const id of map.keys()) if (!permitted(id)) map.delete(id);
   if (S.room && !permitted(S.room)) leaveRoom(true);
-  if (S.text && !permitted(S.text)) { S.text=null; S.typing.clear(); $("msgInput").value=""; closeModal(); }
+  if (S.text && !permitted(S.text)) { cancelCompose(); S.text=null; S.typing.clear(); $("msgInput").value=""; closeModal(); }
 }
 function toggleFriends(show) {
   $("friends").classList.toggle("hidden",!show);
@@ -1254,7 +1267,9 @@ function renderChannels(){
   $("callLocation").textContent=(S.joining?"Подключение · ":"Звонок · ")+(title||"")+"  ·  "+peers.length;
   $("callLocation").title=title||"";
   $("callLocation").onclick=()=>openText(S.room||S.joinTarget||S.text);
-  $("callHint").textContent=demo?"Демо · без передачи звука":inCall?(here?"Ты в звонке":"Другой чат · вернуться"):"";
+  $("callHint").textContent=demo?"Демо · без передачи звука":inCall&&here?"Ты в звонке":"";
+  $("goToCall").classList.toggle("hidden",!inCall||here);
+  $("goToCall").onclick=()=>openText(S.room);
   $("foldCall").classList.toggle("hidden",!peers.length);
   const bar=$("live");
   bar.classList.toggle("hidden",!peers.length);
@@ -1290,6 +1305,7 @@ $("switchRoute").onclick=()=>$("recovery").dataset.type==="mic"?openSettings("vo
 $("retry").onclick=retryConnection;
 $("abandon").onclick=()=>{
   S.rejoin=null; S.retryRoom=null;
+  if(demo&&!online)return retryConnection();
   if(online)recovery();else recovery("Восстанавливаем связь",connectStatus());
 };
 function openGuide(index=0){
@@ -1298,9 +1314,10 @@ function openGuide(index=0){
   items.forEach((item,i)=>item.open=index===i);
   items[index]?.scrollIntoView({block:"nearest"});
 }
-for(const id of ["helpTop","helpSetup","helpLogin","helpError"])$(id).onclick=()=>openGuide(
-  id==="helpSetup" || (id==="helpError" && $("recovery").dataset.type==="mic")?2:0
-);
+for(const id of ["helpTop","helpSetup","helpLogin","helpError"])$(id).onclick=()=>{
+  const problem=id==="helpError"?$("recovery").dataset.type:"";
+  openGuide(id==="helpSetup"||problem==="mic"?2:["media","remote"].includes(problem)?3:0);
+};
 window.addEventListener("online",()=>{if(!demo && !online && auth)reconnectNow();});
 window.addEventListener("offline",()=>{
   if (!demo && auth && ws) {
@@ -1377,6 +1394,7 @@ function renderPeople() {
 }
 
 function linkify(text) {
+  if(demo)return document.createTextNode(text);
   const frag = document.createDocumentFragment();
   let last = 0;
   for (const m of text.matchAll(/https?:\/\/[^\s<]+/g)) {
@@ -1887,6 +1905,7 @@ function setLocal(k,v){
   catch{unsaved.set(localKey(),obj);toast("Не хватает места. Последние изменения не сохранятся на устройстве.",6000);}
 }
 function clearLogin(){
+  writes.retain(null);cancelCompose();
   auth=null;
   try {
     localStorage.removeItem(storageKey("auth"));
@@ -2145,14 +2164,18 @@ function profileControls(){
       const latest=user(u.id);
       if(changedName && (latest.name!==u.name||latest.handle!==u.handle))throw Error("Имя уже изменилось. Открой профиль заново.");
       const card={t:"card",pic:u.pic,banner:u.banner,frame:frame.value,badge:badge.value,bio:bio.value,color:color.value,hidden:hidden.checked};
+      const hasCardChanges=!!pic||!!banner||["frame","badge","bio"].some(k=>(u[k]||"")!==card[k])||
+        u.color?.toLowerCase()!==card.color.toLowerCase()||!!u.hidden!==card.hidden;
+      if(hasCardChanges&&!demo&&!S.cardGuard){
+        const result=card.hidden?"скрыт":"виден друзьям";
+        if(!confirm("Сервер не проверяет изменения из других окон. После сохранения статус «В сети» будет "+result+". Сохранить с такой видимостью?"))return;
+      }
       if(pic)card.pic=await uploadAsset(pic);
       if(!current())return;
       if(banner)card.banner=await uploadAsset(banner);
       if(!current())return;
       if(changedName)await submitProfile({t:"profile",name:label,handle:nick});
       if(!current())return;
-      const hasCardChanges=!!pic||!!banner||["frame","badge","bio"].some(k=>(u[k]||"")!==card[k])||
-        u.color?.toLowerCase()!==card.color.toLowerCase()||!!u.hidden!==card.hidden;
       if(!demo)card.expected=cardSnapshot(u);
       if(hasCardChanges){checkCurrent();await submitProfile(card);}
       if(!current())return;
@@ -2272,15 +2295,69 @@ function prep(kind,m){
  $("composeHint").replaceChildren(el("span",{class:"clip grow"},(kind==="edit"?"Правка · ":"Ответ · ")+iconText(m)),btn("✕",cancelCompose));
  $("composeHint").classList.remove("hidden");$("msgInput").focus();
 }
+function renderDelivery(){
+ const items=writes.review();
+ $("deliveryCount").textContent=items.length?"Нет подтверждения · "+items.length:"";
+ $("deliveryNotice").classList.toggle("hidden",!items.length);
+ const old=$("deliveryReview");
+ if(!old)return;
+ if(!items.length){closeModal();return;}
+ old.replaceChildren(...reviewItems(items));
+}
+function restoreWrite(item){
+ if(recording)return toast("Закончи запись");
+ if(!writes.entries.has(item.ref)||item.uid!==S.me?.id||!permitted(item.channel))return;
+ const chat=item.channel, edit=!!item.editId;
+ const current=chat===S.text?$("msgInput").value:local().drafts?.[chat];
+ if(compose || (!edit && current && current!==item.text))
+   return toast("В поле уже есть черновик или правка. Заверши его до возврата текста.",6000);
+ closeModal();openText(chat);
+ if(item.context)prep(item.context.kind,item.context.m);
+ $("msgInput").value=item.text;
+ draft();$("msgInput").focus();
+ writes.finish(item.ref);
+}
+function reviewItems(items){
+ return items.map(item=>{
+   const name=item.editId?"Правка":item.image?"Вложение":item.context?"Ответ":"Сообщение";
+   return tile(el("strong",{},(titleOf(item.channel)||"Чат")+" · "+name),
+     item.text?el("div",{class:"reviewText"},item.text):null,
+     item.image?note("Вложение нужно выбрать заново."):null,
+     item.complex?note("Восстановится только текст. Опрос или встречу нужно создать заново."):null,
+     wrap(btn("Открыть чат",()=>{closeModal();openText(item.channel);}),
+       item.text?btn("Вернуть в поле",()=>restoreWrite(item)):null,
+       btn("Убрать из списка",()=>writes.finish(item.ref))));
+ });
+}
+$("reviewDelivery").onclick=()=>{
+ if(!writes.review().length)return;
+ sheet("Проверить отправку",
+   note("Сервер мог получить сообщение. Сверься с чатом перед повторной отправкой. Эти копии хранятся до закрытия приложения или выхода из аккаунта."),
+   el("div",{id:"deliveryReview"},...reviewItems(writes.review())));
+};
 function post(payload){
  if(recording)return toast("Закончи запись");
  if(!online||!permitted(S.text))return toast("Чат пока недоступен");
  if(compose&&!networkRequired())return;
- if(compose?.kind==="edit"){
-  if(payload.image||payload.sticker)return toast("Закончи правку сообщения");
-  if(!send({t:"change",action:"edit",id:compose.m.id,text:payload.text}))return toast("Связь прервалась. Правка не отправлена.");
- }else if(!send({t:"send",channel:S.text,reply:compose?.m.id,...payload}))return toast("Сообщение не отправлено. Текст остался в поле ввода.");
- cancelCompose();$("msgInput").value="";draft();
+ const edit=compose?.kind==="edit";
+ if(edit&&(payload.image||payload.sticker))return toast("Закончи правку сообщения");
+ const request=edit?{t:"change",action:"edit",id:compose.m.id,text:payload.text}:
+    {t:"send",channel:S.text,reply:compose?.m.id,...payload};
+ const ref=crypto.randomUUID();
+ if(!demo){
+   if(writes.entries.size>=100)return toast("Есть неподтверждённые сообщения. Проверь отправку и повтори.");
+   if(S.writeReceipt)request.ref=ref;
+   writes.begin(ref,{uid:S.me.id,channel:S.text,text:payload.text||"",image:payload.image,
+     complex:!!(payload.options||payload.lobby),context:compose,editId:edit?compose.m.id:null,receipts:S.writeReceipt});
+ }
+ if(!send(request)){
+   writes.finish(ref);
+   return toast(edit?"Связь прервалась. Правка не отправлена.":"Сообщение не отправлено. Текст остался в поле ввода.");
+ }
+ cancelCompose();
+ // Preserve a draft under an edit, or text typed while an attachment uploaded.
+ if(!edit&&$("msgInput").value===payload.text){$("msgInput").value="";draft();}
+ return true;
 }
 function closeActions(){
  const pop=$("actionPop");
@@ -2410,7 +2487,7 @@ async function sendFile(file,sticker=false,target=S.text,circle=false){
  try{
  const image=await uploadAsset(await shrink(file,1920));
  if(account!==auth||S.text!==target||!online)throw Error("Чат сменился или пропала связь");
- post({image,text,sticker,circle,file:file.name||""});$("toast").classList.add("hidden");
+ if(post({image,text,sticker,circle,file:file.name||""}))$("toast").classList.add("hidden");
  }catch(e){toast(String(e),6000);}
 }
 async function sendFiles(files){
@@ -2939,23 +3016,39 @@ const soundNames={msg:"Сообщение",dm:"Уведомление",join:"П�
 function soundControls(){
   const pref=(key,label)=>el("label",{class:"check"},el("input",{type:"checkbox",checked:prefs[key]!==false && !!prefs[key],onchange:e=>{
     prefs[key]=e.target.checked;
+    updateSeason();
     if(!prefs[key] && (key==="ringtone"||key==="sounds")){
       ringing?.stop?.();sample?.();stopEffects();
     }
     savePrefs();
   }}),label);
+  const season=el("p",{id:"winterStatus",class:"small",role:"status"});
+  const seasonal=pref("winterRing","Новогодний рингтон с 20 декабря по 20 января");
+  seasonal.querySelector("input").id="winterRing";
+  const updateSeason=()=>{
+    const active=prefs.winterRing!==false&&winterSeason();
+    season.textContent=(!prefs.sounds||!prefs.ringtone||prefs.deaf||!prefs.soundVol?"Звонок без звука":
+      active?"Сейчас звучит новогодний рингтон":"Сейчас звучит обычный рингтон")+
+      ". Даты включительно, по местному времени. С 21 января вернётся обычный звук.";
+    season.classList.toggle("inSeason",active);
+  };
+  seasonal.addEventListener("change",()=>{sample?.();updateSeason();});
+  updateSeason();
   const volume=el("output",{},Math.round(prefs.soundVol*100)+"%");
   return [
     pref("sounds","Включить звуки приложения и звонков"),
     el("label",{},wrap("Громкость звуков",volume),el("input",{type:"range",min:0,max:100,value:Math.min(100,Math.round(prefs.soundVol*100)),oninput:e=>{
-      prefs.soundVol=+e.target.value/100;volume.textContent=e.target.value+"%";
+      prefs.soundVol=+e.target.value/100;volume.textContent=e.target.value+"%";updateSeason();
       sample?.setVolume(ringVolume());ringing?.stop?.setVolume(ringVolume());savePrefs();
     }})),
     pref("msgSound","Сигнал сообщения"),pref("pttClick","Щелчок клавиши разговора"),
     demo?note("Уведомления Windows в изолированном демо не отправляются."):toggle("Уведомления Windows","notify"),
     toggle("Игровой режим · без оповещений о сообщениях","game"),
     el("h3",{},"Звонки"),pref("ringtone","Рингтон входящего вызова и гудки"),ringControl(),
-    wrap(btn("▶ Входящий",()=>previewChime(true)),btn("▶ Исходящий",()=>previewChime(false)),btn("Остановить",()=>{sample?.();stopEffects();})),
+    el("div",{class:"seasonCard"},seasonal,season,
+      wrap(btn("▶ Входящий",()=>previewChime(true)),btn("▶ Новогодний",()=>previewChime(true,true)),
+        btn("▶ Исходящий",()=>previewChime(false)),btn("Остановить",()=>{sample?.();stopEffects();})),
+      note("Оба входящих сигнала временные. Новогодний основан на рингтоне Zareg 1.0.")),
     el("h3",{},"Сигналы событий"),
     note("В тестовой версии используются временные звуки Zareg. Можно выбрать свой файл до 150 КБ."),
     ...Object.entries(soundNames).map(([k,label])=>{

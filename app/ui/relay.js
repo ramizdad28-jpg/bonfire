@@ -16,7 +16,7 @@ export class Relay {
   send(raw){
     if(this.readyState!==1)return;
     const m=JSON.parse(raw);
-    if(m.t==="hello"){this.start(m.key);return;}
+    if(m.t==="hello"){this.start(m.key,m.epoch);return;}
     if(!this.sid || m.t==="typing" || m.t==="ping")return;
     // Serialize writes independently of the outstanding long poll. Do not
     // replay unacknowledged writes, as the server might have committed them.
@@ -24,9 +24,9 @@ export class Relay {
       if(this.readyState===1)await this.request({op:"send",raw});
     }).catch(e=>this.fail(e));
   }
-  async start(key){
+  async start(key,epoch){
     try{
-      const {sid}=await this.request({op:"open",client:this.client},key);
+      const {sid}=await this.request({op:"open",client:this.client,epoch},key);
       if(!sid)throw Error("session");
       this.sid=sid;
       if(this.readyState!==1){this.release();return;}
