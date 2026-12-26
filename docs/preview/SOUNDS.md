@@ -1,6 +1,6 @@
 # Звуки Zareg для ElevenLabs Sound Effects
 
-Девять отдельных файлов. Сначала можно сделать только входящий вызов. Для обоих входящих включи Loop, для остальных сигналов выключи. Выбери v3 и отключи автоматическое изменение текста. Оставь влияние промта 30%. Для новогоднего рингтона достаточно одной фразы на 5 секунд. В приложении три повтора образуют цикл длиной 15 секунд. Если точной длительности нет, для обычного рингтона подойдёт 5 секунд, для коротких звуков — ближайшая доступная.
+Восемь отдельных файлов. Сначала можно сделать только входящий вызов. Для него включи Loop, для остальных сигналов выключи. Выбери v3 и отключи автоматическое изменение текста. Оставь влияние промта 30%. Если точной длительности нет, для рингтона подойдёт 5 секунд, для коротких звуков — ближайшая доступная.
 
 Сохрани по одному понравившемуся варианту в WAV или MP3. Имена ниже помогут различить события. Подойдёт один ZIP из аудиофайлов. Никаких токенов, файлов аккаунта, ссылок на оплату или ключей передавать не нужно.
 
@@ -8,14 +8,6 @@
 
 ```text
 Original incoming call sound for a calm voice chat app. Two softly pulsing frosted-glass blooms with a warm rounded core, a breath of silence, then a smaller answering pulse. Finish with a long quiet gap before the next cycle. Seamless loop, silent edges, clear on small speakers. Non-musical sound design, no melody, no recognizable ringtone, no voice, no background ambience.
-```
-
-## incoming-winter.wav — новогодний вызов, 5 с, Loop включён
-
-Можно взять и уже готовый файл. Если получилась длинная композиция, для рингтона подойдёт самый удачный короткий мотив с тихим промежутком после него.
-
-```text
-Incoming phone ringtone. One short, catchy four-note call on a soft celesta, with a tiny silver bell accent on the last note. Cheerful, warm, winter holiday feel. The four notes take 2 seconds. Let them fade, then leave 2 full seconds of silence. One single motif only. Clean, close, clear on a phone speaker. No backing music, no chords, no beat, no intro, no variations, no continuous jingling. Original tune.
 ```
 
 ## msg.wav — сообщение, 0,5 с
@@ -60,4 +52,4 @@ A tiny soft mechanical click settling downward into a muted rounded glass tick. 
 A tiny soft mechanical click lifting upward into a light clear frosted-glass tick. A microphone switch opening. Very short, tactile and quiet, warm and dry with a clean stop. One event. No music, no voice, no ambience.
 ```
 
-Исходящий гудок уже есть в Zareg и в эти девять файлов не входит.
+Исходящий гудок уже есть в Zareg и в эти восемь файлов не входит.

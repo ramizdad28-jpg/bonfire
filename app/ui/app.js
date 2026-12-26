@@ -2,7 +2,7 @@ import { designs, themeTokens, contrast, foreground, icon, guide } from "./works
 import { PendingWrites } from "./delivery.js";
 import { Relay } from "./relay.js";
 import { cropAvatar } from "./avatar.js";
-import { playCallCue, winterSeason } from "./call-cues.js";
+import { playCallCue } from "./call-cues.js";
 import { Voice } from "./voice.js";
 
 // ---------- окружение ----------
@@ -46,7 +46,7 @@ function loadPreferences() {
   const saved = store.get("prefs", {});
   return Object.assign({
     showGame:!demo, pttCode:"KeyV", pttVk:0x56, pttLabel:"V", channel:null, quality:"detail", status:"",
-    ringtone:true, winterRing:true, sounds:true, soundVol:.8, pttClick:false, msgSound:true
+    ringtone:true, sounds:true, soundVol:.8, pttClick:false, msgSound:true
   }, saved, { voice: saved.voice || {}, volumes: saved.volumes || {},
     soundVol:Number.isFinite(+saved.soundVol)?Math.max(0,Math.min(1.5,Number(saved.soundVol??.8))):.8 });
 }
@@ -229,10 +229,9 @@ let ringing=null, sample=null;
 function ringVolume(){
   return Math.min(1,Math.max(0,prefs.soundVol??.8)) * Math.min(1,Math.max(0,prefs.ringLevel??.8));
 }
-function playChime(incoming, seconds, winter=prefs.winterRing!==false && winterSeason()) {
+function playChime(incoming, seconds) {
   return playCallCue(incoming, {
-    seconds, winter, volume:ringVolume(), output:prefs.voice?.outputId,
-    onFallback:()=>toast("Новогодний файл недоступен. Звучит обычный рингтон."),
+    seconds, volume:ringVolume(), output:prefs.voice?.outputId,
     onError:()=>toast("Не слышно звонка? Проверь вывод звука в настройках.")
   });
 }
@@ -249,10 +248,10 @@ function ringControl(){
     }});
   return el("label",{},wrap("Громкость рингтона",value),level);
 }
-function previewChime(incoming=true,winter=false){
+function previewChime(incoming=true){
   if(!prefs.sounds || !prefs.soundVol || prefs.deaf)return toast("Включи звуки и проверь громкость.");
   if(ringing)return;
-  stopEffects();sample?.();sample=playChime(incoming,undefined,winter);
+  stopEffects();sample?.();sample=playChime(incoming);
 }
 function endRing(){
   if(!ringing)return;
@@ -3095,41 +3094,25 @@ const soundNames={msg:"Сообщение",dm:"Уведомление",join:"П�
 function soundControls(){
   const pref=(key,label)=>el("label",{class:"check"},el("input",{type:"checkbox",checked:prefs[key]!==false && !!prefs[key],onchange:e=>{
     prefs[key]=e.target.checked;
-    updateSeason();
     if(!prefs[key] && (key==="ringtone"||key==="sounds")){
       ringing?.stop?.();sample?.();stopEffects();
     }
     savePrefs();
   }}),label);
-  const season=el("p",{id:"winterStatus",class:"small",role:"status"});
-  const seasonal=pref("winterRing","Новогодний рингтон с 20 декабря по 20 января");
-  seasonal.querySelector("input").id="winterRing";
-  const updateSeason=()=>{
-    const active=prefs.winterRing!==false&&winterSeason();
-    season.textContent=(!prefs.sounds||!prefs.ringtone||prefs.deaf||!prefs.soundVol?"Звонок без звука":
-      active?"Для следующего вызова — новогодний рингтон":"Для следующего вызова — обычный рингтон")+
-      (prefs.winterRing!==false?". Даты включительно, по местному времени. С 21 января — обычный рингтон.":". Сезонная смена выключена.");
-    season.classList.toggle("inSeason",active);
-  };
-  seasonal.addEventListener("change",()=>{sample?.();updateSeason();});
-  const seasonTimer=setInterval(updateSeason,60000);
-  settingsCleanup=()=>clearInterval(seasonTimer);
-  updateSeason();
   const volume=el("output",{},Math.round(prefs.soundVol*100)+"%");
   return [
     pref("sounds","Включить звуки приложения и звонков"),
     el("label",{},wrap("Громкость звуков",volume),el("input",{type:"range",min:0,max:150,value:Math.min(150,Math.round(prefs.soundVol*100)),oninput:e=>{
-      prefs.soundVol=+e.target.value/100;volume.textContent=e.target.value+"%";updateSeason();
+      prefs.soundVol=+e.target.value/100;volume.textContent=e.target.value+"%";
       sample?.setVolume(ringVolume());ringing?.stop?.setVolume(ringVolume());savePrefs();
     }})),
     pref("msgSound","Сигнал сообщения"),pref("pttClick","Щелчок клавиши разговора"),
     demo?note("Уведомления Windows в изолированном демо не отправляются."):toggle("Уведомления Windows","notify"),
     toggle("Игровой режим · без оповещений о сообщениях","game"),
     el("h3",{},"Звонки"),pref("ringtone","Рингтон входящего вызова и гудки"),ringControl(),
-    el("div",{class:"seasonCard"},seasonal,season,
-      wrap(btn("▶ Обычный",()=>previewChime(true)),btn("▶ Новогодний",()=>previewChime(true,true)),
-        btn("▶ Исходящий",()=>previewChime(false)),btn("Остановить",()=>{sample?.();stopEffects();})),
-      note("Оба входящих сигнала временные. Новогодний основан на рингтоне Zareg 1.0.")),
+    wrap(btn("▶ Входящий",()=>previewChime(true)),btn("▶ Исходящий",()=>previewChime(false)),
+      btn("Остановить",()=>{sample?.();stopEffects();})),
+    note("Входящий сигнал временный. Используется рингтон Zareg 1.0."),
     el("h3",{},"Сигналы событий"),
     note("В тестовой версии используются временные звуки Zareg. Можно выбрать свой файл до 150 КБ."),
     ...Object.entries(soundNames).map(([k,label])=>{

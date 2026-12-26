@@ -66,9 +66,6 @@ try {
   await page.evaluate(()=>document.querySelector("#toast").classList.add("hidden"));await snap("after-settings");
   assert.equal(await text("#testMic"),"Проверить микрофон");
   await tab("sounds");await snap("sound");
-  assert.ok(await page.isChecked("#winterRing"));
-  await click("#winterRing");
-  assert.match(await text("#winterStatus"),/обычный рингтон/);
   await tab("look");assert.equal(await page.locator(".swatch").count(),12);
   await snap("themes",false);
   const ratios=[];
@@ -164,7 +161,6 @@ try {
   await close();
   await page.reload();await click("#demo");
   await settings("sounds");assert.equal(await page.locator("#sectionBody .check input").first().isChecked(),false);
-  assert.equal(await page.isChecked("#winterRing"),false);
   await close();
   console.log("PASS archive isolation, avatar cancel, crop and reload, microphone denied -> FAQ -> granted, sounds persisted");
   const prior=await page.locator(".msg").count();

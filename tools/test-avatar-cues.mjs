@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { cropRect } from "../app/ui/avatar.js";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
-import { playCallCue, winterSeason, callCueName } from "../app/ui/call-cues.js";
+import { playCallCue } from "../app/ui/call-cues.js";
 
 test("the avatar starts centered and clamps at each edge", () => {
   assert.deepEqual(cropRect(840,480,1), {x:180,y:0,size:480});
@@ -33,25 +33,9 @@ function cueData(name) {
   return b.subarray(44);
 }
 
-test("annual New Year ringtone uses local dates, not the UTC year",()=>{
-  for(const zone of ["Europe/Moscow","America/Los_Angeles","Pacific/Kiritimati"]){
-    const previous=process.env.TZ;
-    try{
-      process.env.TZ=zone;
-      for(const [month,day,hour,min,yes] of [[11,19,23,59,false],[11,20,0,0,true],[11,31,23,59,true],
-        [0,1,0,0,true],[0,20,23,59,true],[0,21,0,0,false],[5,20,12,30,false]]){
-        const date=new Date(month===11?2026:2027,month,day,hour,min);
-        assert.equal(winterSeason(date),yes);
-        assert.equal(callCueName(true,undefined,date),yes?"incoming-winter":"incoming");
-        assert.equal(callCueName(true,false,date),"incoming");
-        assert.equal(callCueName(false,true,date),"outgoing");
-      }
-    }finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
-  }
-});
 test("all call cues have quiet peaks, clean loop boundaries and a pause", () => {
   const levels = [];
-  for (const name of ["incoming","outgoing","incoming-winter"]) {
+  for (const name of ["incoming","outgoing"]) {
     const data=cueData(name);
     let sum=0,peak=0,cross=0;
     for (let i=0;i<data.length;i+=4) {
@@ -61,7 +45,7 @@ test("all call cues have quiet peaks, clean loop boundaries and a pause", () => 
       peak=Math.max(peak,Math.abs(l),Math.abs(r));
     }
     const duration=data.length/4/24000;
-    assert.ok(name==="incoming-winter" ? [4.5,15].includes(duration) : duration>=3&&duration<6);
+    assert.ok(duration>=3&&duration<6);
     assert.ok(peak>.1 && peak<.32);
     assert.ok(2*cross/sum>.65,"should remain clear in mono");
     assert.ok(data.subarray(0,24000*4*.01).every(v=>v===0));
@@ -74,7 +58,6 @@ test("all call cues have quiet peaks, clean loop boundaries and a pause", () => 
     levels.push(level);
   }
   assert.ok(levels[0]>levels[1] && levels[1]>.01);
-  assert.ok(Math.abs(20*Math.log10(levels[0]/levels[2]))<=1.5);
 });
 
 test("preview plays once, ringing uses the audio clock, cancellation is safe during loading", async t => {
