@@ -33,7 +33,16 @@ function Find-PreviewNode([string]$Label, [string]$Type = '') {
 function Invoke-PreviewButton([string]$Label) {
     $node = Find-PreviewNode $Label 'Button'
     if (-not $node.Current.IsEnabled) { throw "Disabled button $Label" }
-    $node.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $pattern = $null
+    if ($node.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Invoke()
+    } elseif ($node.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Toggle()
+    } elseif ($node.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+        $pattern.Select()
+    } else {
+        throw "No action supported for $Label"
+    }
     Start-Sleep -Milliseconds 190
     Write-Output "Invoked $Label"
 }

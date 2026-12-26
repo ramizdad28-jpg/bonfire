@@ -139,6 +139,7 @@ try {
   await click("#cropApply");await page.locator(".identity img").waitFor();
   await fill("#editName","Александра-Виктория Мир");
   await click("#saveProfile");
+  await page.locator("#modal").waitFor({state:"hidden"});
   await page.locator("#meAvatar img").waitFor();
   await page.reload();await click("#demo");
   await page.waitForFunction(()=>document.querySelector("#meAvatar img")?.naturalWidth===320);

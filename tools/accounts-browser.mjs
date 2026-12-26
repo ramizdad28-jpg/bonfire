@@ -1,0 +1,140 @@
+// Two independent Chromium profiles on a disposable HTTPS/WSS origin. No deployed services.
+import {chromium} from "playwright";
+import {mkdir} from "node:fs/promises";
+import assert from "node:assert/strict";
+import {serverFixture} from "./loopback-server.mjs";
+import {one,two} from "./hub-fixture.mjs";
+import {makeTestSFU,testShell} from "./rtc-fixture.mjs";
+const fixture=await serverFixture(), {hub,sql,a,b,ch,origin}=fixture;
+const browser=await chromium.launch({channel:"chrome",args:["--autoplay-policy=no-user-gesture-required","--disable-background-timer-throttling","--disable-renderer-backgrounding"]});
+const errors=await makeTestSFU(browser),outside=[],pages=[];
+const wait=(p,s)=>p.locator(s).first().waitFor();
+const hide=(p,s)=>p.locator(s).first().waitFor({state:"hidden"});
+const choose=(p,label)=>p.getByRole("button",{name:label,exact:true}).first().click();
+const say=async(p,t)=>{await p.fill("#msgInput",t);await p.press("#msgInput","Enter");};
+const read=(p,t)=>p.locator(".msg .text").filter({hasText:t}).first().waitFor();
+const state=(p,label)=>p.waitForFunction(t=>document.querySelector("#serverName")?.innerText==="На связи · "+t,label);
+const audible=(p,hz)=>p.waitForFunction(h=>{const s=window.spectrum();return s.db>-55&&Math.abs(h-s.hz)<80;},hz);
+const silent=p=>p.waitForFunction(()=>window.spectrum().db<-65);
+const streamsStopped=p=>p.evaluate(()=>window.deviceStreams.every(s=>s.getTracks().every(t=>t.readyState==="ended")));
+const settings=async(p,id)=>{await p.click("#settingsBtn");if(id!=="profile")await p.click('[data-tab="'+id+'"]');};
+const close=p=>p.keyboard.press("Escape");
+const mode=async(p,label)=>{await p.click("#connection");await choose(p,label);};
+async function client(account,hz){
+  const ctx=await browser.newContext({viewport:{width:1280,height:800},locale:"ru-RU",timezoneId:"UTC",ignoreHTTPSErrors:true,reducedMotion:"reduce"});
+  await ctx.route("**/*",route=>{
+    const url=new URL(route.request().url());
+    if(url.origin===origin)return route.continue();
+    outside.push(url.hostname);return route.abort();
+  });
+  const page=await ctx.newPage();
+  pages.push(page);
+  page.setDefaultTimeout(11000);
+  page.on("pageerror",e=>{errors.push(e.message);console.error("Page",account,e.stack?.slice(0,320));});
+  page.on("dialog",dialog=>dialog.accept());
+  page.on("websocket",socket=>{if(socket.url()!==origin.replace("https:","wss:")+"/api/ws")outside.push("socket");});
+  await page.addInitScript(testShell,{hz,account});
+  await page.goto(origin+"/");
+  return page;
+}
+async function signIn(p,key,name,handle){
+  await p.fill("#loginKey",key);await p.click("#loginForm [type=submit]");
+  await wait(p,"#setupName");await p.fill("#setupName",name);await p.fill("#setupHandle",handle);
+  await p.click("#setupForm [type=submit]");await hide(p,"#setup");await state(p,"WebSocket");
+}
+try{
+  await mkdir("evidence",{recursive:true});
+  const A=await client(1,440),B=await client(2,880);
+  await A.fill("#loginKey","bf-"+"9".repeat(48));await A.click("#loginForm [type=submit]");
+  await A.waitForFunction(()=>document.querySelector("#loginError").textContent.includes("не работает"));
+  await signIn(A,one,"Аня","anya_test");
+  await signIn(B,two,"Олег","oleg_test");
+  await wait(A,"#dmList .chan");await wait(B,"#dmList .chan");
+  assert.equal(await A.innerText("#meName"),"Аня");assert.equal(await B.innerText("#meName"),"Олег");
+  await settings(B,"sounds");
+  await B.getByText("Уведомления Windows",{exact:true}).click();
+  await close(B);
+  await A.click("#dmList .chan");
+  await say(A,"Ты тут?");await read(A,"Ты тут?");
+  await B.waitForFunction(()=>window.alerts.length===1);
+  assert.match(await B.evaluate(()=>window.alerts[0]),/Аня/);
+  const event=sql.exec("SELECT * FROM messages WHERE channel=?",ch).one();
+  const socket=hub.sockets().find(s=>s.deserializeAttachment().user.id===b.id);
+  hub.send(socket,{t:"msg",message:event});
+  await B.click("#dmList .chan");await read(B,"Ты тут?");
+  assert.equal(await B.locator(".msg").count(),1);
+  assert.equal(await B.evaluate(()=>window.alerts.length),1);
+  await say(B,"Да, давай созвонимся");await read(A,"Да, давай созвонимся");
+  await settings(A,"profile");
+  await A.fill("#editName","Анна");await A.fill("#editBio","Тестовый профиль");await A.fill("#editStatus","До вечера");
+  await A.click("#editHidden");await A.click("#saveProfile");await hide(A,"#modal");
+  await B.waitForFunction(()=>document.querySelector("#chanName").textContent==="Анна"&&document.querySelector("#chanSubtitle").textContent.includes("не в сети"));
+  assert.equal(sql.exec("SELECT hidden FROM cards WHERE uid=?",a.id).one().hidden,1);
+  await A.reload();await state(A,"WebSocket");await read(A,"Ты тут?");
+  await settings(A,"profile");assert.equal(await A.isChecked("#editHidden"),true);
+  assert.equal(await A.inputValue("#editStatus"),"До вечера");
+  await A.click("#editHidden");await A.click("#saveProfile");await hide(A,"#modal");
+  console.log("PASS rejected key, two setups, chat both ways, single notification for duplicate, profile/hidden and restore");
+  await mode(A,"Только HTTPS");await state(A,"HTTPS");
+  await say(A,"Проверка HTTPS");await read(B,"Проверка HTTPS");
+  await mode(A,"Авто");await state(A,"WebSocket");
+  await say(B,"Проверка WebSocket");await read(A,"Проверка WebSocket");
+  await A.evaluate(()=>window.denyTestInput=true);await A.click("#call");
+  await wait(A,'#recovery[data-type="mic"]');
+  await A.click("#helpError");assert.match(await A.innerText(".faq[open]"),/запретил доступ/);await close(A);
+  assert.equal(await streamsStopped(A),true);
+  await A.evaluate(()=>window.denyTestInput=false);await A.click("#retry");
+  await wait(A,"#callBoard");await wait(B,"#ringAnswer");await B.click("#ringAnswer");await wait(B,"#callBoard");
+  await Promise.all([audible(A,880),audible(B,440)]);
+  assert.equal(await B.locator(".livePeer").count(),2);
+  console.log("PASS WebSocket -> HTTPS -> WebSocket, permission denied, retry, ring, answer and real two-way RTP in two clients");
+  await A.screenshot({path:"evidence/test-account-call.png"});
+  await A.click("#callMic");await silent(B);
+  await settings(A,"voice");await A.selectOption("#audioInput","virtual-2");
+  await A.waitForFunction(()=>document.querySelector("#micHelp").textContent.includes("Второй вход"));
+  await close(A);await silent(B);await audible(A,880);
+  await A.click("#callMic");await audible(B,1320);
+  await A.click("#shareBtn");await B.click(".watchScreen");
+  await B.waitForFunction(()=>document.querySelector("#stageVideo").videoWidth===480);
+  await B.waitForFunction(()=>{
+    const v=document.querySelector("#stageVideo"),ctx=document.createElement("canvas").getContext("2d");
+    ctx.drawImage(v,0,0);const pix=ctx.getImageData(20,20,1,1).data;
+    if(pix[0]>170)window.sawRed=true;if(pix[2]>170)window.sawBlue=true;
+    return window.sawRed&&window.sawBlue;
+  });
+  await B.screenshot({path:"evidence/test-account-screen.png"});
+  await audible(B,1320);await audible(A,880);
+  await A.click("#shareBtn");await hide(B,"#stage");
+  assert.ok(await A.evaluate(()=>window.screenTest.getTracks().every(t=>t.readyState==="ended")));
+  await audible(B,1320);
+  console.log("PASS muted input change, remote changing display frames, voice alongside screen and clean stop");
+  await A.click("#callMic");await silent(B);
+  await A.fill("#msgInput","Сохрани этот черновик");
+  await A.context().setOffline(true);await wait(A,"#abandon");await hide(A,"#callBoard");
+  assert.equal(await streamsStopped(A),true);
+  await A.click("#helpError");await wait(A,".faq");await close(A);
+  await A.context().setOffline(false);await state(A,"HTTPS");await wait(A,"#callBoard");
+  assert.equal(await A.inputValue("#msgInput"),"Сохрани этот черновик");
+  assert.match(await A.innerText("#callMic"),/Включить/);
+  await audible(A,880);await silent(B);await A.click("#callMic");await audible(B,1320);
+  await A.context().setOffline(true);await wait(A,"#abandon");await A.click("#abandon");
+  await A.context().setOffline(false);await state(A,"HTTPS");
+  assert.equal(await A.isVisible("#callBoard"),false);assert.equal(await streamsStopped(A),true);
+  await B.click("#leaveBtn");
+  await say(A,"Вернулись");await read(B,"Вернулись");
+  assert.ok(await streamsStopped(B));
+  assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);
+  console.log("PASS real browser offline, input release, FAQ, auto-return muted, cancel return and chat after reconnection; no outside requests");
+} catch(e){
+  for(const [i,p] of pages.entries()){
+    if(p.isClosed())continue;
+    console.log("Client",i,await p.evaluate(()=>({status:document.querySelector("#serverName")?.textContent,
+      recovery:document.querySelector("#recovery")?.innerText,dialog:document.querySelector("#currentTab")?.textContent,
+      message:document.querySelector("#toast")?.innerText,spectrum:window.spectrum?.(),rtc:window.peer?.connectionState})).catch(()=>null));
+    await p.screenshot({path:"evidence/client-"+i+"-failure.png"}).catch(()=>{});
+  }
+  console.error(e.message.slice(0,600),e.stack?.split("\n").find(x=>x.includes("accounts-browser.mjs")));
+  process.exitCode=1;
+} finally {
+  await browser.close();await fixture.stop();
+}

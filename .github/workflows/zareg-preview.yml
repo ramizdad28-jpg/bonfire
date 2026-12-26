@@ -28,7 +28,7 @@ jobs:
           node tools/preview-original.mjs
           node tools/ui-browser.mjs
           node tools/media-browser.mjs
-          node --input-type=module -e 'import {serverFixture} from "./tools/loopback-server.mjs";const f=await serverFixture();await f.stop();console.log("PASS isolated SQLite Hub + loopback HTTPS fixture");'
+          node tools/accounts-browser.mjs
       - name: Assemble and verify self-contained preview
         if: contains(github.event.head_commit.message, '[windows-preview]')
         run: |
