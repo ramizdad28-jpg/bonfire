@@ -4,6 +4,7 @@
 
 - [Как открыть демо и что проверить](PREVIEW.md)
 - [Снимки до и после и шесть новых тем](docs/preview/README.md)
+- [Методика тестирования и ограничения](docs/preview/TESTS.md)
 - [Проверки на GitHub Actions](https://github.com/ramizdad28-jpg/bonfire/actions/workflows/zareg-preview.yml?query=branch%3Apreview%2Fzareg-1.1-cloud)
 
 Серверные изменения находятся только в коде ветки. Публикация, установка поверх рабочей версии и обновление сервера в проверку не входят.

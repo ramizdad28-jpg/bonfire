@@ -36,13 +36,18 @@ jobs:
         run: |
           node tools/package-preview.mjs html
           node tools/packed-browser.mjs html
-          cd target/preview11 && sha256sum Zareg-Preview.html > SHA256SUMS.txt
+          cp PREVIEW.md target/preview11/
+          cd target/preview11
+          printf 'Zareg Preview\nSource %s\nBase v1.0.0 (0f1215143b99b8ce4e62e2e7889942432f34c8f2)\n' "$GITHUB_SHA" > BUILD.txt
+          sha256sum Zareg-Preview.html PREVIEW.md BUILD.txt | tee SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: contains(github.event.head_commit.message, '[windows-preview]')
         with:
           name: Zareg-offline-HTML
           path: |
             target/preview11/Zareg-Preview.html
+            target/preview11/PREVIEW.md
+            target/preview11/BUILD.txt
             target/preview11/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
@@ -52,7 +57,7 @@ jobs:
           name: zareg-screens
           path: evidence/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
 
   windows:
     if: contains(github.event.head_commit.message, '[windows-preview]')

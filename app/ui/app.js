@@ -780,18 +780,24 @@ function onMessage(m) {
     }
     case "seen":if(permitted(m.channel)){receipts(m.channel,[m]);if(S.text===m.channel&&m.uid!==S.me.id)renderMessages("keep");}break;
     case "history": {
-      receipts(m.channel,m.seen||[]);
       if(!permitted(m.channel))break;
       const pending=histories.get(m.channel);
       if(S.historyReceipt && (!pending||pending.ref!==m.ref))break;
-      const reviewing=pending?.review;
-      endHistory(m.channel);
+      // Legacy servers omit request IDs. After a page times out, a delayed
+      // reply below its exclusive boundary cannot confirm a latest-page check.
+      const latePage=!S.historyReceipt && pending?.review && pending.lateBefore!=null &&
+        m.messages.every(row=>row.id<pending.lateBefore);
+      const reviewing=pending?.review&&!latePage;
+      if(!latePage)endHistory(m.channel);
+      receipts(m.channel,m.seen||[]);
       const cur = S.msgs.get(m.channel) || [];
       const rows=new Map(cur.map(row=>[row.id,row]));
       // A review is an explicit refresh, including edits to cached rows.
       for(const row of m.messages)if(reviewing||!rows.has(row.id))rows.set(row.id,row);
       S.msgs.set(m.channel,[...rows.values()].sort((a,b)=>a.id-b.id));
-      if(reviewing && S.text===m.channel)toast("История обновлена. Сверь сообщения перед повторной отправкой.");
+      if(reviewing && S.text===m.channel)toast(S.historyReceipt?
+        "История обновлена. Сверь сообщения перед повторной отправкой.":
+        "Получена история. Проверь последние сообщения перед повторной отправкой.");
       if(!reviewing||!cur.length||!S.more.has(m.channel))S.more.set(m.channel,m.more);
       if(pending?.reviewNext)requestHistory(m.channel,true);
       renderChannels();
@@ -1226,10 +1232,12 @@ function requestHistory(id,review=false,before){
     }
     return;
   }
-  const pending={pending:true,review,before,ref:crypto.randomUUID()};
+  const pending={pending:true,review,before,ref:crypto.randomUUID(),
+    lateBefore:prev?.timedOut?(prev.before??prev.lateBefore):undefined};
   const fail=()=>{
     if(histories.get(id)!==pending)return;
     pending.pending=false;
+    pending.timedOut=online;
     if(S.text===id){
       if(pending.review||pending.reviewNext)toast("История не обновилась. Проверь связь и повтори сверку.",6000);
       renderMessages("keep");
