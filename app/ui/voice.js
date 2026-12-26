@@ -48,6 +48,11 @@ export class Voice {
     this.onSpeaking = onSpeaking || (() => {});
     this.onLevel = onLevel || (() => {});
     this.onConn = onConn || (() => {});
+    this.epoch = 0;
+    this.inputTail = Promise.resolve();
+    this.pendingCaptures = new Set();
+    this.retryPulls = new Map();
+    this.wanted = {};
     this.q = Promise.resolve();
     this.pc = null;
     this.session = null;
@@ -76,33 +81,48 @@ export class Voice {
 
   // ---------- микрофон ----------
 
-  micConstraints() {
-    const s = this.settings;
-    return {
-      audio: {
-        deviceId: s.inputId && s.inputId !== "default" ? { exact: s.inputId } : undefined,
-        noiseSuppression: s.noiseSuppression, echoCancellation: s.echoCancellation, autoGainControl: s.autoGainControl,
-        channelCount: 1,
-      },
-    };
+  micConstraints(inputId = this.settings.inputId) {
+    const { noiseSuppression, echoCancellation, autoGainControl } = this.settings;
+    return { audio: {
+      deviceId: inputId && inputId !== "default" ? { exact: inputId } : undefined,
+      noiseSuppression, echoCancellation, autoGainControl, channelCount: 1
+    }};
   }
 
-  async openMic() {
+  releaseMic(mic) {
+    if (!mic) return;
+    mic.track.onended = null;
+    mic.track.stop();
+    mic.probe.stop();
+  }
+
+  async openMic(inputId = this.settings.inputId, fallback = true) {
+    const epoch = this.epoch;
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia(this.micConstraints());
+      stream = await navigator.mediaDevices.getUserMedia(this.micConstraints(inputId));
     } catch (e) {
-      // Выбранного микрофона больше нет: берём стандартный.
-      if (this.settings.inputId !== "default") {
-        this.settings.inputId = "default";
-        stream = await navigator.mediaDevices.getUserMedia(this.micConstraints());
-      } else throw e;
+      // A permission denial must never trigger a second request or change device.
+      if (epoch !== this.epoch || !fallback || inputId === "default" ||
+          !["NotFoundError","OverconstrainedError"].includes(e.name)) throw e;
+      inputId = "default";
+      stream = await navigator.mediaDevices.getUserMedia(this.micConstraints(inputId));
     }
-    const track = stream.getAudioTracks()[0];
-    // Копия дорожки всегда включена: по ней меряем громкость для «по голосу» и индикатора.
-    const probe = track.clone();
-    track.onended = () => this.setInput(this.settings.inputId).catch(() => {});
-    return { track, probe };
+    try {
+      if (epoch !== this.epoch) throw Error("Выбор микрофона отменён");
+      const track = stream.getAudioTracks()[0];
+      const probe = track.clone();
+      track.enabled = false; // remain silent until ownership and gate are settled
+      track.onended = () => {
+        if (this.mic?.track !== track && this.test?.track !== track) return;
+        this.setInput("default").then(() => this.onDeviceLost?.(true))
+          .catch(() => this.onDeviceLost?.(false));
+      };
+      return { track, probe, inputId };
+    } catch (error) {
+      stream.getTracks().forEach(t => t.stop());
+      throw error;
+    }
   }
 
   audioCtx() {
@@ -163,17 +183,42 @@ export class Voice {
   }
 
   // Смена микрофона на лету: новая дорожка подменяется без переподключения.
-  async setInput(deviceId) {
-    this.settings.inputId = deviceId || "default";
-    if (!this.mic) return;
-    const old = this.mic;
-    const next = await this.openMic();
-    if (this.micSender) await this.micSender.replaceTrack(next.track);
-    this.mic = next;
-    this.watchMic(next.probe);
-    this.applyGate();
-    old.track.onended = null;
-    old.track.stop(); old.probe.stop();
+  setInput(deviceId) {
+    const epoch = this.epoch;
+    const change = async () => {
+      if (epoch !== this.epoch) return;
+      const slot = this.mic ? "mic" : "test";
+      const old = this[slot];
+      if (!old) {
+        this.settings.inputId = deviceId || "default";
+        return;
+      }
+      const next = await this.openMic(deviceId || "default", false);
+      this.pendingMic = next;
+      try {
+        if (epoch !== this.epoch || this[slot] !== old) return;
+        const sender = this.micSender;
+        if (sender) await sender.replaceTrack(next.track);
+        if (epoch !== this.epoch || this[slot] !== old) return;
+        try { this.watchMic(next.probe); }
+        catch (err) {
+          if (sender) await sender.replaceTrack(old.track);
+          throw err;
+        }
+        this[slot] = next;
+        this.settings.inputId = next.inputId;
+        this.vadOpen = false;
+        this.vadUntil = 0;
+        this.applyGate();
+        this.releaseMic(old);
+      } finally {
+        if (this.pendingMic === next) this.pendingMic = null;
+        if (this[slot] !== next) this.releaseMic(next);
+      }
+    };
+    const result = this.inputTail.then(change,change);
+    this.inputTail = result.catch(() => {});
+    return result;
   }
 
   async setOutput(deviceId) {
@@ -182,34 +227,49 @@ export class Voice {
   }
 
   async reapplyProcessing() {
-    if (this.mic) await this.setInput(this.settings.inputId);
+    if (this.mic || this.test) await this.setInput(this.settings.inputId);
   }
 
   // Микрофон без звонка: для шкалы в настройках.
   async startTest() {
     if (this.mic) return;
-    this.test = await this.openMic();
-    this.watchMic(this.test.probe);
+    this.stopTest();
+    const epoch = this.epoch;
+    const candidate = await this.openMic();
+    if (epoch !== this.epoch) { this.releaseMic(candidate); return; }
+    this.test = candidate;
+    this.settings.inputId = candidate.inputId;
+    try { this.watchMic(candidate.probe); }
+    catch (e) { this.stopTest(); throw e; }
   }
 
   stopTest() {
-    if (!this.test) return;
-    this.test.track.stop(); this.test.probe.stop();
-    this.test = null;
-    if (!this.mic) this.micNodes = null;
+    if (this.mic) return;
+    ++this.epoch;
+    this.releaseMic(this.test);
+    this.releaseMic(this.pendingMic);
+    this.pendingMic = this.test = this.micNodes = null;
+    this.ctx?.close().catch(()=>{});
+    this.ctx = this.master = null;
   }
 
   // ---------- звонок ----------
 
   async join(relayOnly=false) {
+    this.stopTest();
+    const epoch = this.epoch;
+    const current = () => { if (epoch !== this.epoch) throw Error("Звонок завершён"); };
     return this.queue(async () => {
-      this.stopTest();
+      current();
       this.audioCtx();
-      this.mic = await this.openMic();
+      const mic = await this.openMic();
+      if (epoch !== this.epoch) { this.releaseMic(mic); current(); }
+      this.mic = mic;
+      this.settings.inputId = mic.inputId;
       this.watchMic(this.mic.probe);
       this.applyGate();
       const s = await this.rtc("session",{turn:true});
-      if(!this.mic)throw new Error("Звонок завершён");
+      current();
       const servers=Array.isArray(s.iceServers)?s.iceServers:[];
       this.turnReady=servers.length>0;
       const pc = new RTCPeerConnection({ iceServers: [...ICE,...servers],
@@ -234,11 +294,15 @@ export class Voice {
           check();
         });
       }
+      current();
       const res = await this.rtc("push", {
         sessionDescription: { type: "offer", sdp: pc.localDescription.sdp },
         tracks: [{ location: "local", mid: tr.mid, trackName: `${this.me}-mic` }],
       });
+      current();
+      if (res.tracks?.some(t => t.errorCode)) throw Error("Сервер не принял микрофон");
       await pc.setRemoteDescription(res.sessionDescription);
+      current();
       this.startMeters();
       return { session: this.session, tracks: this.myTracks() };
     });
@@ -264,6 +328,17 @@ export class Voice {
   }
 
   leave() {
+    ++this.epoch;
+    this.releaseMic(this.pendingMic);
+    this.pendingMic = null;
+    this.releaseMic(this.test); this.test = null;
+    for (const stream of this.pendingCaptures) stream.getTracks().forEach(t => t.stop());
+    this.pendingCaptures.clear();
+    for (const state of this.retryPulls.values()) clearTimeout(state.timer);
+    this.retryPulls.clear(); this.wanted = {};
+    this.inputTail = Promise.resolve();
+    this.ctx?.close().catch(()=>{});
+    this.ctx = this.master = null;
     this.camera?.stream.getTracks().forEach(t=>t.stop());this.camera=null;
     clearInterval(this.meterTimer);
     this.meterTimer = null;
@@ -382,10 +457,36 @@ export class Voice {
 
   // Привести подписки к нужному набору: { key: { userId, sessionId, track } }.
   sync(wanted) {
-    for (const key of [...this.pulled.keys()]) if (!wanted[key]) this.unpull(key).catch(() => {});
-    for (const [key, w] of Object.entries(wanted)) {
-      if (!this.pulled.has(key)) this.pull(w.userId, w.sessionId, w.track).catch((e) => console.warn("pull", e));
+    this.wanted = wanted;
+    for (const [key,state] of this.retryPulls) {
+      if (wanted[key]) continue;
+      clearTimeout(state.timer);
+      this.retryPulls.delete(key);
     }
+    for (const key of [...this.pulled.keys()]) if (!wanted[key]) this.unpull(key).catch(() => {});
+    for (const [key,w] of Object.entries(wanted)) {
+      if (!this.pulled.has(key) && !this.retryPulls.has(key)) this.subscribe(key,w,0);
+    }
+  }
+
+  subscribe(key,w,attempt) {
+    const pc = this.pc;
+    const state = {};
+    this.retryPulls.set(key,state);
+    const current = () => pc && this.pc === pc && this.wanted[key] && this.retryPulls.get(key) === state;
+    this.pull(w.userId,w.sessionId,w.track).then(() => {
+      if (current()) this.retryPulls.delete(key);
+    }).catch(() => {
+      if (!current()) return;
+      if (w.track.role === "mic" && attempt < 3) {
+        state.timer = setTimeout(() => {
+          if (current()) this.subscribe(key,w,attempt+1);
+        }, 600 * 2 ** attempt);
+      } else {
+        this.retryPulls.delete(key);
+        if (w.track.role === "mic") this.onRemote({type:"unavailable",key,userId:w.userId,role:"mic"});
+      }
+    });
   }
 
   setVolume(userId, v) {
@@ -399,6 +500,11 @@ export class Voice {
     const pc = this.pc;
     const height=quality==="hd"?720:quality==="full"?1080:480;
     const stream=await navigator.mediaDevices.getUserMedia({video:{height:{ideal:height,max:height},frameRate:{ideal:24,max:30}},audio:false});
+    if (!pc || this.pc !== pc) {
+      stream.getTracks().forEach(t=>t.stop());
+      throw Error("Звонок завершён");
+    }
+    this.pendingCaptures.add(stream);
     const added = [];
     return this.queue(async () => {
       try {
@@ -415,8 +521,11 @@ export class Voice {
         await localOffer(pc);
         const tracks = [{ location: "local", mid: tv.mid, trackName: `${this.me}-camera` }];
         if (ta) tracks.push({ location: "local", mid: ta.mid, trackName: `${this.me}-cameraaudio` });
+        if (this.pc !== pc) throw Error("Звонок завершён");
         const res = await this.rtc("push", { sessionDescription: { type: "offer", sdp: pc.localDescription.sdp }, tracks });
+        if (this.pc !== pc || res.tracks?.some(t=>t.errorCode)) throw Error("Не удалось начать передачу");
         await pc.setRemoteDescription(res.sessionDescription);
+        if (this.pc !== pc || v.readyState === "ended") throw Error("Показ завершён");
         this.camera = { stream, video: tv, audio: ta };
         v.onended = () => this.stopCamera().catch(()=>{}).finally(() => this.onCameraEnded?.());
         return stream;
@@ -427,7 +536,7 @@ export class Voice {
         }
         for (const tr of added) { try { tr.stop(); } catch {} }
         throw err;
-      }
+      } finally { this.pendingCaptures.delete(stream); }
     });
   }
 
@@ -449,6 +558,11 @@ export class Voice {
       video: { frameRate: { ideal: fps, max: fps }, height: { ideal: height, max: height } },
       audio: true,
     });
+    if (!pc || this.pc !== pc) {
+      stream.getTracks().forEach(t=>t.stop());
+      throw Error("Звонок завершён");
+    }
+    this.pendingCaptures.add(stream);
     const added = [];
     return this.queue(async () => {
       try {
@@ -465,8 +579,11 @@ export class Voice {
         await localOffer(pc);
         const tracks = [{ location: "local", mid: tv.mid, trackName: `${this.me}-screen` }];
         if (ta) tracks.push({ location: "local", mid: ta.mid, trackName: `${this.me}-screenaudio` });
+        if (this.pc !== pc) throw Error("Звонок завершён");
         const res = await this.rtc("push", { sessionDescription: { type: "offer", sdp: pc.localDescription.sdp }, tracks });
+        if (this.pc !== pc || res.tracks?.some(t=>t.errorCode)) throw Error("Не удалось начать передачу");
         await pc.setRemoteDescription(res.sessionDescription);
+        if (this.pc !== pc || v.readyState === "ended") throw Error("Показ завершён");
         this.screen = { stream, video: tv, audio: ta };
         v.onended = () => this.stopScreen().catch(()=>{}).finally(() => this.onScreenEnded?.());
         return stream;
@@ -477,7 +594,7 @@ export class Voice {
         }
         for (const tr of added) { try { tr.stop(); } catch {} }
         throw err;
-      }
+      } finally { this.pendingCaptures.delete(stream); }
     });
   }
 
