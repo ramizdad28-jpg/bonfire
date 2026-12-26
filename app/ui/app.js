@@ -435,7 +435,7 @@ $("setupForm").onsubmit=e=>{
   e.preventDefault();
   if(!online&&!wizardPreview)return $("setupError").textContent="Подожди подключения";
   const name=$("setupName").value.trim(),handle=$("setupHandle").value.trim().replace(/^@/,"");
-  if(!name||!/^[a-zA-Z0-9_.]{3,20}$/.test(handle))return $("setupError").textContent="Проверь имя и ник";
+  if(name.length<2||!/^[a-zA-Z0-9_.]{3,20}$/.test(handle))return $("setupError").textContent="Имя — от двух символов. Ник — 3–20 латинских букв, цифр, точек или знаков _.";
   finishFirst();
   $("setupError").textContent="";
   prefs.showGame=$("firstGame").checked;
@@ -540,7 +540,7 @@ function networkControls() {
       return b;
     })),
     note("Авто начинает с WebSocket. При сбое клиент пробует HTTPS на том же сервере. Переключение прервёт соединение и заново подключит звонок."),
-    wrap(btn("Офлайн-справка",()=>openSettings("help")), demo?btn("Показать обрыв связи",simulateLoss):auth?btn("Проверить сеть",diagnose):null)
+    wrap(btn("Офлайн-справка",()=>openSettings("help")), demo && S.me?.handle?btn("Показать обрыв связи",simulateLoss):auth?btn("Проверить сеть",diagnose):null)
   ];
 }
 function showNetwork() {
@@ -552,7 +552,7 @@ function showNetwork() {
   sheet("Подключение",...networkControls(),auth&&!demo?btn("Локальная история",openLibrary):null);
 }
 function simulateLoss(){
-  if(!demo)return;
+  if(!demo || !S.me?.handle)return;
   closeModal();
   S.rejoin=S.room;
   if(voice)leaveRoom(true);
@@ -826,9 +826,15 @@ function syncPulls() {
     }
   }
   voice.sync(wanted);
+  if (voice.missingMics) {
+    for(const key of voice.missingMics.keys())if(!wanted[key])voice.missingMics.delete(key);
+    showMissingMics();
+  }
 }
 
 function announce() {
+  // During negotiation room:null is a hang-up, not a mute update.
+  if(!S.room || !voice)return;
   send({ t: "voice", room: S.room, session: voice?.session, tracks: voice ? voice.myTracks() : [],
     muted: !!(voice?.muted || voice?.deaf), deaf: !!voice?.deaf, screen: !!voice?.screen });
 }
@@ -863,7 +869,7 @@ async function joinRoom(roomId,rejoining=false,relayOnly=false) {
       onConn: (st) => {
         if(voice!==pendingVoice)return;
         setVoiceState(st);
-        if (st==="connected" && $("recovery").dataset.type==="media") {recovery();S.retryRoom=null;}
+        if (st==="connected" && $("recovery").dataset.type==="media") {recovery();S.retryRoom=null;showMissingMics();}
         if(st==="failed"||st==="disconnected"){
           S.retryRoom=roomId;
           recovery("Прервалась передача голоса","Звонок «"+titleOf(roomId)+"». Проверь сеть или подключись заново.","media");
@@ -957,10 +963,24 @@ setInterval(async () => {
 }, 3000);
 
 let watchTimer;
+function showMissingMics(){
+  const panel=$("recovery");
+  const missing=voice?.missingMics;
+  if(!online || !S.room || !missing || (!panel.classList.contains("hidden") && panel.dataset.type!=="remote"))return;
+  if(!missing.size) {
+    if(panel.dataset.type==="remote"){S.retryRoom=null;recovery();}
+    return;
+  }
+  S.retryRoom=S.room;
+  const names=[...new Set(missing.values())].map(id=>user(id).name).join(", ");
+  recovery("Не слышно участника",names+" · переподключись к звонку.","remote");
+}
 function onRemote(ev) {
-  if(ev.role==="mic" && ev.type==="unavailable" && S.room){
-    S.retryRoom=S.room;
-    recovery("Не слышно участника",user(ev.userId).name+" · переподключись к звонку.","media");
+  if(ev.role==="mic" && S.room && voice){
+    if(ev.type==="unavailable"){
+      (voice.missingMics??=new Map()).set(ev.key,ev.userId);
+      showMissingMics();
+    }else if(ev.type==="added" && voice.missingMics?.delete(ev.key))showMissingMics();
     return;
   }
   if(ev.role==="camera"){
@@ -1066,7 +1086,7 @@ if (!T) {
   addEventListener("keydown", (e) => { if (e.code === prefs.pttCode && !e.repeat && document.activeElement?.tagName !== "INPUT") pttChange(true); });
   addEventListener("keyup", (e) => { if (e.code === prefs.pttCode) pttChange(false); });
 }
-const applyPttKey = () => invoke("set_ptt", { vk: prefs.voice.mode === "ptt" ? prefs.pttVk : 0 }).catch(() => {});
+const applyPttKey = () => !demo && invoke("set_ptt", { vk: prefs.voice.mode === "ptt" ? prefs.pttVk : 0 }).catch(() => {});
 
 // ---------- отрисовка ----------
 
@@ -1725,6 +1745,7 @@ function voiceControls(body) {
       await refresh();
     } catch (e) {
       probe.stopTest();
+      if(!current())return;
       micHelp.textContent=e.name==="NotAllowedError"?
         (T?"Доступ закрыт. Попробуй сбросить разрешение. В Windows проверь Win + R → ms-settings:privacy-microphone.":"Доступ закрыт. Разреши микрофон в настройках этой страницы и перезагрузи её."):
         e.name==="NotFoundError"?"Подключи микрофон и выбери его снова.":"Проверка не удалась. Проверь доступ в Windows или открой помощь.";
@@ -2552,7 +2573,7 @@ function enterDemo() {
   if(!demo){
     demo=true;prefs=loadPreferences();
   }
-  online=true;auth=null;
+  online=true;auth=null;S.retryRoom=S.rejoin=null;recovery();
   const users=["Ты","Лиса","Марк","Соня","Лёша"].map((name,i)=>({
     id:String(i+1).repeat(12),name,handle:["demo","fox","mark","sonya","alex"][i],
     portrait:["self","fox","bird","cat","bear"][i],
@@ -2958,14 +2979,15 @@ function cacheLater(){
  },800);
 }
 async function wipeArchive(){
+ if(demo || !T)return;
  cacheEpoch++;clearTimeout(cacheTimer);try{await archiveOp(o=>o.clear());}catch{}
 }
 async function openLibrary(){
+ if(demo || !T)return sheet("Переписка на этом ПК",note("Локальная история доступна в сетевой сборке Windows. В демо хранятся только настройки и черновики."));
  const list=el("div",{});
  sheet("Переписка на этом ПК",note("До 100 последних текстовых записей на чат. Локальные снимки могут содержать удалённые позже сообщения. Доступ защищён профилем Windows."),
- !demo&&T?toggle("Сохранять посещённые чаты","offline",async v=>{if(!v)await wipeArchive();else setTimeout(cacheLater,100);}):null,
+ toggle("Сохранять посещённые чаты","offline",async v=>{if(!v)await wipeArchive();else setTimeout(cacheLater,100);}),
  btn("Очистить снимки",async()=>{await wipeArchive();list.replaceChildren();}),list);
- if(!T||demo){list.append(note("Доступно в сетевой сборке Windows."));return;}
  try{
  const keys=await archiveOp(o=>o.getAllKeys());
  for(const key of keys.filter(k=>k.startsWith((S.me?.id||store.get("archiveUid",""))+"/"))){

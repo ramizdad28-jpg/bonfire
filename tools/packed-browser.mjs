@@ -17,17 +17,18 @@ try{
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port=9387 --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check",
       WEBVIEW2_USER_DATA_FOLDER:resolve("target/preview11/test-profile")}});
     child.stderr.on("data",b=>console.log(b.toString().slice(0,200)));
+    let last;
     for(let i=0;i<80;i++){
       if(child.exitCode!==null)throw Error("Preview exited during startup "+child.exitCode);
-      try{browser=await chromium.connectOverCDP("http://127.0.0.1:9387",{timeout:1500});break;}catch{await delay(400);}
+      try{browser=await chromium.connectOverCDP("http://127.0.0.1:9387",{timeout:2500});break;}catch(e){last=e.message;await delay(400);}
     }
-    assert.ok(browser,"WebView2 debugger not available");
+    assert.ok(browser,"WebView2 debugger not available "+last?.slice(0,200));
     ctx=browser.contexts()[0];
     for(let i=0;i<30 && !page;i++){
       page=ctx.pages().find(p=>p.url().includes("tauri.localhost"));
       if(!page)await delay(400);
     }
-    assert.ok(page,"No app document");
+    assert.ok(page,"No app document "+ctx.pages().map(p=>p.url().slice(0,70)));
   } else {
     browser=await chromium.launch({channel:"chrome",args:["--autoplay-policy=no-user-gesture-required","--use-fake-device-for-media-stream"]});
     ctx=await browser.newContext({offline:true,viewport:{width:1280,height:800}});
@@ -95,7 +96,11 @@ try{
   console.log("PASS",windows?"Windows WebView2":"offline HTML","FAQ, call UI, mute, send, recovery and theme",await page.evaluate(()=>navigator.userAgent));
 } catch(e) {
   console.error(e);
-  if(page)console.log((await page.locator("body").innerText().catch(()=>"")).slice(0,600));
+  if(page){
+    console.log((await page.locator("body").innerText().catch(()=>"")).slice(0,600));
+    await mkdir("evidence",{recursive:true});
+    await page.screenshot({path:"evidence/packaging-error.png"}).catch(()=>{});
+  }
   throw e;
 } finally {
   if(browser)await browser.close().catch(()=>{});

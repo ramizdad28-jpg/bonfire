@@ -143,7 +143,7 @@ export class Voice {
     const commit = async () => {
       if (ctx !== this.ctx) return;
       let selected = deviceId || "default";
-      if (ctx?.setSinkId) {
+      if (ctx?.setSinkId && ctx.sinkId !== (selected === "default" ? "" : selected)) {
         try { await ctx.setSinkId(selected === "default" ? "" : selected); }
         catch {
           selected = "default";
