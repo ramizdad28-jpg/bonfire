@@ -317,3 +317,39 @@ test("client-initiated close is acknowledged before login and still cleans up a 
   assert.equal(state.user,null);
   assert.ok(sql.exec("SELECT last_seen FROM users WHERE id=?",a.id).one().last_seen>0);
 });
+test("concurrent bio edit cannot restore presence hidden in another session",async()=>{
+  const {hub,sql,a,b,sockets,post}=await versionOne();
+  const baseline={color:a.color,hidden:false,bio:"",badge:"",frame:""};
+  const stale={...baseline,bio:"changed elsewhere",expected:baseline};
+  // Two windows opened with the same profile revision.
+  let other=sockets[0].deserializeAttachment();
+  const second={log:[],deserializeAttachment:()=>structuredClone(other),
+    serializeAttachment:v=>{other=structuredClone(v);},send(raw){this.log.push(JSON.parse(raw));}};
+  sockets.push(second);
+  await post(0,{t:"card",...baseline,hidden:true,expected:baseline});
+  await post(2,{t:"card",...stale});
+  assert.equal(sql.exec("SELECT hidden FROM cards WHERE uid=?",a.id).one().hidden,1);
+  assert.equal(hub.presenceFor(b.id)[a.id],undefined);
+  assert.ok(second.log.some(m=>m.t==="card_conflict"));
+  const updated=second.log.findLast(m=>m.t==="users").users.find(u=>u.id===a.id);
+  assert.equal(updated.hidden,1);
+  await post(2,{t:"card",...stale,expected:{...baseline,hidden:true},hidden:true});
+  assert.equal(sql.exec("SELECT bio FROM cards WHERE uid=?",a.id).one().bio,"changed elsewhere");
+  assert.equal(hub.presenceFor(b.id)[a.id],undefined);
+  await post(2,{t:"card",...baseline,expected:{...baseline,hidden:true,bio:"changed elsewhere"},hidden:false});
+  assert.ok(hub.presenceFor(b.id)[a.id]);
+  await post(2,{t:"status",status:"💬".repeat(29)+"x🌙"});
+  assert.equal(hub.presenceFor(b.id)[a.id].status,"💬".repeat(29)+"x");
+});
+test("write receipt returns only to the sender after commit, never to the other member",async()=>{
+  const {sockets,post,ch,sql}=await versionOne();
+  await post(0,{t:"send",ref:"a-123",channel:ch,text:"hello again"});
+  const receipt=sockets[0].log.find(e=>e.t==="written");
+  assert.equal(receipt.ref,"a-123");
+  assert.equal(sql.exec("SELECT text FROM messages WHERE id=?",receipt.id).one().text,"hello again");
+  assert.equal(JSON.stringify(sockets[1].log).includes("a-123"),false);
+  await post(0,{t:"change",action:"edit",id:receipt.id,ref:"a-124",text:"success"});
+  assert.equal(sockets[0].log.findLast(e=>e.t==="written").ref,"a-124");
+  await post(1,{t:"change",action:"edit",id:receipt.id,ref:"b-125",text:"forbidden"});
+  assert.equal(sockets[1].log.some(e=>e.t==="written"),false);
+});

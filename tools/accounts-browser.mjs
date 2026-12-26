@@ -131,7 +131,9 @@ try{
     if(p.isClosed())continue;
     console.log("Client",i,await p.evaluate(()=>({status:document.querySelector("#serverName")?.textContent,
       recovery:document.querySelector("#recovery")?.innerText,dialog:document.querySelector("#currentTab")?.textContent,
-      message:document.querySelector("#toast")?.innerText,spectrum:window.spectrum?.(),rtc:window.peer?.connectionState})).catch(()=>null));
+      message:document.querySelector("#toast")?.innerText,spectrum:window.spectrum?.(),rtc:window.peer?.connectionState,peers:document.querySelector("#live")?.innerText,
+      receivers:window.peer?.getReceivers().map(r=>[r.track.kind,r.track.readyState,r.track.muted]),
+      senders:window.peer?.getSenders().map(r=>[r.track?.kind,r.track?.readyState,r.track?.enabled]),monitor:window.monitor?.ctx.state})).catch(()=>null));
     await p.screenshot({path:"evidence/client-"+i+"-failure.png"}).catch(()=>{});
   }
   console.error(e.message.slice(0,600),e.stack?.split("\n").find(x=>x.includes("accounts-browser.mjs")));

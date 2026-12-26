@@ -2,6 +2,8 @@
 // The clients still use the real Hub.room/session checks and RTC intent messages.
 export async function makeTestSFU(browser) {
   const page=await browser.newPage();
+  await page.route("**/*",route=>route.fulfill({contentType:"text/html",body:"<title>Isolated media forwarder</title>"}));
+  await page.goto("http://127.0.0.1:3100/");
   await page.evaluate(()=>{
     const sessions=new Map();
     const gather=pc=>new Promise((resolve,reject)=>{
@@ -30,7 +32,12 @@ export async function makeTestSFU(browser) {
         if(kind!=="close")for(const {mid,trackName} of body.tracks){
           const tr=pc.getTransceivers().find(t=>t.mid===mid);
           if(!tr)throw Error("missing transceiver");
-          tracks.set(trackName,tr.receiver.track);
+          const live=tr.receiver.track;
+          tracks.set(trackName,live);
+          if(live.kind==="audio"){
+            const player=new Audio();player.muted=true;player.srcObject=new MediaStream([live]);player.play().catch(()=>{});
+            document.body.append(player);
+          }
         }
         await pc.setLocalDescription(await pc.createAnswer());
         await gather(pc);
@@ -87,7 +94,8 @@ export function testShell({hz,account}) {
         const ctx=new AudioContext(),an=ctx.createAnalyser();
         const src=ctx.createMediaStreamSource(new MediaStream([ev.track]));
         an.smoothingTimeConstant=0;an.fftSize=1024;
-        src.connect(an);
+        src.connect(an);const monitor=ctx.createGain();monitor.gain.value=0;an.connect(monitor);monitor.connect(ctx.destination);ctx.resume();
+        window.monitor={ctx,an,src,monitor};
         window.spectrum=()=>{
           const data=new Float32Array(an.frequencyBinCount);an.getFloatFrequencyData(data);
           const db=Math.max(...data);

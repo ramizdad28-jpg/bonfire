@@ -455,7 +455,7 @@ async function firstPhoto(){
     const uid=S.me.id,pic=await uploadAsset(file);
     if(S.me?.id===uid){
       const {bio,banner,hidden,frame,badge,color}=user(uid);
-      send({t:"card",pic,bio,banner,hidden:!!hidden,frame,badge,color:color||"#77efce"});
+      send({t:"card",pic,bio,banner,hidden:!!hidden,frame,badge,color:color||"#77efce",expected:cardSnapshot(user(uid))});
     }
   }catch{toast("Аватар можно добавить позже в профиле");}
 }
@@ -676,6 +676,7 @@ function onMessage(m) {
         }
       }
       if(!prefs.voice.mode)prefs.voice.mode=m.me?.handle&&!demo?"ptt":"vad";applyPttKey();
+      S.cardGuard=!!m.cardGuard;S.writeReceipt=!!m.writeReceipt;
       S.liquid=!!m.liquid; S.me = m.me; S.realtime = m.realtime;
       S.users = new Map(m.users.map((u) => [u.id, u]));
       S.privateChats=m.privateChats===true; S.channels=m.groups||[]; S.presence=m.presence; S.more.clear(); S.typing.clear(); S.unread.clear();
@@ -691,6 +692,12 @@ function onMessage(m) {
       $("setup").classList.add("hidden"); $("main").classList.remove("hidden");
       renderAll();
       if (S.rejoin) { const r = S.rejoin; S.rejoin = null; if(permitted(r))joinRoom(r,true); }
+      break;
+    }
+    case "card_conflict": {
+      const problem="Профиль изменён в другом окне. Открой его заново и проверь видимость перед сохранением.";
+      if(profilePending?.kind==="card")profilePending.reject(Error(problem));
+      else toast(problem);
       break;
     }
     case "profile":
@@ -2072,6 +2079,9 @@ function submitProfile(message) {
     try { if(!send(message))pending.reject(Error("Нет связи. Изменения не отправлены.")); } catch(error) { pending.reject(error); }
   });
 }
+function cardSnapshot({pic,banner,bio,hidden,color,frame,badge}){
+  return {pic,banner,bio,hidden:!!hidden,color,frame,badge};
+}
 function verifyCard(){
   if(profilePending?.kind!=="card")return;
   const u=user(S.me.id),expected=profilePending.message;
@@ -2141,14 +2151,18 @@ function profileControls(){
       if(!current())return;
       if(changedName)await submitProfile({t:"profile",name:label,handle:nick});
       if(!current())return;
-      const hasCardChanges=!!pic||!!banner||["frame","badge","bio","color"].some(k=>(u[k]||"")!==card[k])||!!u.hidden!==card.hidden;
+      const hasCardChanges=!!pic||!!banner||["frame","badge","bio"].some(k=>(u[k]||"")!==card[k])||
+        u.color?.toLowerCase()!==card.color.toLowerCase()||!!u.hidden!==card.hidden;
+      if(!demo)card.expected=cardSnapshot(u);
       if(hasCardChanges){checkCurrent();await submitProfile(card);}
       if(!current())return;
       prefs.status=status.value.trim();
       if(demo)await rememberDemoProfile();
       if(!savePrefs())return;
-      updateGame();renderAll();closeModal();
-      toast(demo?"Изменения сохранены в демо":"Профиль сохранён");
+      const sent=await updateGame();
+      if(!stage.isConnected || auth!==account)return;
+      renderAll();closeModal();
+      toast(demo?"Изменения сохранены в демо":sent?"Профиль сохранён":"Статус сохранён здесь. Передадим его при подключении.");
     }catch(e){error.textContent=e.message||String(e);sfx("error");}
     finally{for(const c of [save,...controls])c.disabled=false;}
   },"primary");
@@ -2619,12 +2633,16 @@ function activitySettings(){
 }
 let currentGame="",lastGame=null;
 async function updateGame(){
- if(!online||demo||!S.me?.handle)return;
+ if(!online||demo||!S.me?.handle)return false;
+ const socket=ws,uid=S.me.id;
  const game=prefs.showGame!==false?await invoke("playing").catch(()=>null):null;
- if(!online||demo||!S.me?.handle)return;
+ if(!online||demo||socket!==ws||S.me?.id!==uid)return false;
  currentGame=prefs.showGame===false?"":game||"";
- const value=[prefs.looking?"Ищу компанию":"",currentGame?"🎮 "+currentGame:"",prefs.status].filter(Boolean).join(" · ").slice(0,60);
- if(lastGame!==value){lastGame=value;send({t:"status",status:value});}
+ const value=[prefs.looking?"Ищу компанию":"",currentGame?"🎮 "+currentGame:"",prefs.status].filter(Boolean).join(" · ").slice(0,60).replace(/[\uD800-\uDBFF]$/,"");
+ if(lastGame===value)return true;
+ if(!send({t:"status",status:value}))return false;
+ lastGame=value;
+ return true;
 }
 setInterval(updateGame,25000);
 async function diagnose(){

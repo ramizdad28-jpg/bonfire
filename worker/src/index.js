@@ -392,6 +392,11 @@ export class Hub extends DurableObject {
     }
   }
 
+  confirmWrite(ws,m,id) {
+    // Reply only to this connection. The reference is never stored or broadcast.
+    if(typeof m.ref==="string" && /^[a-z0-9-]{1,48}$/i.test(m.ref))this.send(ws,{t:"written",ref:m.ref,id});
+  }
+
   deliver(ch,msg,except) {
     for (const ws of this.sockets()) {
       const a=ws.deserializeAttachment();
@@ -481,16 +486,19 @@ export class Hub extends DurableObject {
 
   // Кто в сети, во что играет, в какой голосовой комнате и с какими дорожками.
   presence() {
-    const map = {};
+    const map = {},statusByUser=new Map();
     for (const ws of this.sockets()) {
       const a = ws.deserializeAttachment();
       const prev = map[a.user.id];
+      const status=statusByUser.get(a.user.id);
+      if(!status || (a.statusAt||0)>=(status.statusAt||0))statusByUser.set(a.user.id,a);
       // У одного человека может быть два окна; голос берём из того, где он в комнате.
       if (!prev || (!prev.room && a.room)) {
         map[a.user.id] = { room: a.room || null, session: a.room ? a.session : null, tracks: a.room ? a.tracks || [] : [],
           muted: !!a.muted, deaf: !!a.deaf, screen: !!a.screen, status: a.status || "" };
       }
     }
+    for(const [id,a] of statusByUser)map[id].status=a.status||"";
     return map;
   }
 
@@ -596,7 +604,7 @@ export class Hub extends DurableObject {
       user.owner = !!user.owner;
       ws.serializeAttachment({ user, groups:m.groups===true, loginHash: await sha256(m.key), privateMedia: m.privateMedia === true, room: null, session: null, tracks: [], status: "" });
       this.sql.exec("UPDATE users SET last_seen = ? WHERE id = ?", Date.now(), user.id);
-      this.send(ws, { t: "ready", one:true, liquid:true, me: user, users: this.usersList(user.id), channels: [], privateChats:true, groups:m.groups===true ? this.groupsFor(user.id) : [],
+      this.send(ws, { t: "ready", one:true, liquid:true, cardGuard:true, writeReceipt:true, me: user, users: this.usersList(user.id), channels: [], privateChats:true, groups:m.groups===true ? this.groupsFor(user.id) : [],
         presence: this.presenceFor(user.id), dms: this.myDms(user.id).filter((d) => this.isFriend(user.id, d.channel.split(":").find((x) => x !== "dm" && x !== user.id))), realtime: !!this.env.REALTIME_APP_SECRET && this.env.REALTIME_APP_ID !== "CHANGE-ME" });
       this.broadcastPresence(ws);
       if ((await this.ctx.storage.getAlarm()||Infinity)>Date.now()+60000) await this.ctx.storage.setAlarm(Date.now()+60000);
@@ -657,6 +665,20 @@ export class Hub extends DurableObject {
           return;
         }
         case "card":{
+          // A card edit must not restore stale privacy or artwork from another window.
+          // Read/compare/write synchronously in this Durable Object, with no RPC in between.
+          if(m.expected){
+            const current=this.sql.exec(`SELECT u.color,c.bio,c.pic,c.banner,c.hidden,f.frame,f.badge
+              FROM users u LEFT JOIN cards c ON c.uid=u.id LEFT JOIN flair f ON f.uid=u.id
+              WHERE u.id=?`,user.id).toArray()[0];
+            const changed=!current || !!current.hidden!==!!m.expected.hidden ||
+              String(current.color).toLowerCase()!==String(m.expected.color).toLowerCase() ||
+              ["bio","pic","banner","frame","badge"].some(k=>(current[k]||"")!==(m.expected[k]||""));
+            if(changed){
+              this.send(ws,{t:"card_conflict"});
+              return this.send(ws,{t:"users",users:this.usersList(user.id)});
+            }
+          }
           if(!this.ownsPic(user.id,m.pic)||!this.ownsPic(user.id,m.banner)||!/^#[0-9a-f]{6}$/i.test(m.color))return;
           this.sql.exec("INSERT OR REPLACE INTO cards VALUES(?,?,?,?,?)",user.id,String(m.bio||"").slice(0,160),m.pic||null,m.banner||null,+!!m.hidden);
           this.sql.exec("UPDATE users SET color=? WHERE id=?",m.color,user.id);
@@ -707,7 +729,9 @@ export class Hub extends DurableObject {
           }else return;
           row.extra=JSON.stringify(extra);
           this.sql.exec("UPDATE messages SET text=?,extra=? WHERE id=?",row.text,row.extra,row.id);
-          return this.deliver(ch,{t:"changed",message:row});
+          this.deliver(ch,{t:"changed",message:row});
+          if(m.action==="edit")this.confirmWrite(ws,m,row.id);
+          return;
         }
         case "history": {
           if (!this.canUse(user, m.channel)) return;
@@ -740,7 +764,9 @@ export class Hub extends DurableObject {
           const poll=Array.isArray(m.options)&&m.options.length>=2&&m.options.length<=8&&m.options.every(t=>typeof t==="string"&&t.trim()&&t.length<=70)?{options:m.options,votes:{}}:null;
           const extra=JSON.stringify({poll,lobby:m.lobby?[user.id]:null,circle:!!m.circle&&!!image?.endsWith(".webm"),reply,sticker:!!m.sticker,file:image?String(m.file||"").slice(0,100):"",forward:!!m.forward});
           const id=this.sql.exec("INSERT INTO messages (channel,user_id,text,image,ts,extra) VALUES(?,?,?,?,?,?) RETURNING id",ch.id,user.id,text,image,ts,extra).one().id;
-          return this.deliver(ch, { t: "msg", message: { id, channel: ch.id, user_id: user.id, text, image, ts, extra } });
+          this.deliver(ch, { t: "msg", message: { id, channel: ch.id, user_id: user.id, text, image, ts, extra } });
+          this.confirmWrite(ws,m,id);
+          return;
         }
         case "delete_msg": {
           const row = this.sql.exec("SELECT user_id, channel FROM messages WHERE id = ?", Number(m.id)).toArray()[0];
@@ -756,7 +782,8 @@ export class Hub extends DurableObject {
           return ch && this.deliver(ch, { t: "typing", user: user.id, channel: ch.id }, ws);
         }
         case "status":
-          a.status = String(m.status || "").slice(0, 60);
+          a.status = String(m.status || "").slice(0,60).replace(/[\uD800-\uDBFF]$/,"");
+          a.statusAt=Date.now();
           ws.serializeAttachment(a);
           return this.broadcastPresence();
         case "voice": {
