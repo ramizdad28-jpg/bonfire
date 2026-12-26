@@ -360,12 +360,20 @@ $("loginForm").onsubmit = async (e) => {
   try {
     const server = await serverUrl();
     if(demo)return;
-    await remember(key);
+    let temporary=false;
+    try{await remember(key);}
+    catch{
+      if(!confirm("Не удалось безопасно сохранить ключ на устройстве. Войти без сохранения ключа до закрытия Zareg?")){
+        $("loginError").textContent="Ключ не сохранён. Проверь место на устройстве и доступ к хранилищу Windows.";
+        return;
+      }
+      temporary=true;
+    }
     if(demo)return;
-    auth = { server, key };
+    auth = {server,key,temporary};
     $("loginKey").value = "";
     start();
-  } catch { $("loginError").textContent = "Windows не сохранила ключ. Попробуй ещё раз."; }
+  } catch { $("loginError").textContent = "Не удалось открыть подключение. Проверь адрес сервера и повтори вход."; }
   finally {submit.disabled=$("demo").disabled=loginPending=false;}
 };
 
@@ -552,7 +560,7 @@ function showNetwork() {
     $("networkStatus")?.scrollIntoView({block:"center"});
     return;
   }
-  sheet("Подключение",...networkControls(),auth&&!demo?btn("Локальная история",openLibrary):null);
+  sheet("Подключение",...networkControls(),auth&&!auth.temporary&&!demo?btn("Локальная история",openLibrary):null);
 }
 function simulateLoss(){
   if(!demo || !S.me?.handle)return;

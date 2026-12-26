@@ -317,6 +317,23 @@ try{
   await A.reload();await state(A,"WebSocket");await settings(A,"profile");
   assert.equal(await A.inputValue("#editStatus"),"Снова на связи");await close(A);
   console.log("PASS dropped status submit kept editor open, explicit retry acknowledged, status restored on reload");
+  const guest=await client(2,880);
+  await guest.evaluate(()=>{
+    const write=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value){
+      if(key.startsWith("bonfire."))throw new DOMException("Test quota","QuotaExceededError");
+      return write.call(this,key,value);
+    };
+  });
+  const notice=guest.waitForEvent("dialog");
+  await guest.fill("#loginKey",two);await guest.click("#loginForm [type=submit]");
+  assert.match((await notice).message(),/без сохранения ключа/);
+  await state(guest,"WebSocket");await wait(guest,"#dmList .chan");await guest.click("#dmList .chan");
+  await say(guest,"Без сохранения ключа");await read(guest,"Без сохранения ключа");
+  assert.equal(await guest.evaluate(()=>localStorage.getItem("bonfire.auth")),null);
+  await guest.reload();await wait(guest,"#loginKey");
+  await guest.context().close();
+  console.log("PASS a full storage device can still sign in for one session with consent; no saved login after restart");
   assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);
   console.log("PASS real browser offline, input release, FAQ, auto-return muted, cancel return and chat after reconnection; no outside requests");
 } catch(e){
