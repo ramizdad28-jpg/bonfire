@@ -108,9 +108,12 @@ try {
   await settings("voice");
   await page.getByText("Показать обрыв связи",{exact:true}).click();
   await ctx.setOffline(true);
-  await snap("error",false);
+  await snap("error");
+  await click("#dmList .chan");assert.ok(await page.isDisabled("#call"));
   await click("#helpError");assert.ok(await visible(".faq"));await close();await click("#retry");
   await ctx.setOffline(false);
+  assert.ok(await page.isEnabled("#call"));assert.doesNotMatch(await text("#chanSubtitle"),/неизвестен/);
+  assert.doesNotMatch(await text("#messages"),/Не удалось получить историю/);
   await page.reload();await click("#demo");
   assert.equal(await text("#meName"),"Ника");
   assert.equal(await page.getAttribute("html","data-theme"),"lavender");
@@ -171,7 +174,14 @@ try {
       const n=document.querySelector(s);return n.scrollWidth>n.clientWidth+2;
     }));
     assert.deepEqual(problems,[]);
-    if(width===720)await snap("compact");
+    if(width===720){
+      await snap("compact");
+      await click("#connection");
+      await page.getByText("Показать обрыв связи",{exact:true}).click();
+      await snap("compact-error");await click("#abandon");await click("#retry");
+      assert.equal(await visible("#callBoard"),false);
+      continue;
+    }
     await click("#leaveBtn");
   }
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);

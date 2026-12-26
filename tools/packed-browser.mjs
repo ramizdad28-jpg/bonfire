@@ -1,7 +1,7 @@
 // GitHub-hosted CI. Verify the unpacked single HTML and, separately, WebView2.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { spawn } from "node:child_process";
+import { spawn,execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -14,14 +14,15 @@ try{
   if(windows) {
     if(process.env.RUNNER_ENVIRONMENT!=="github-hosted"||process.platform!=="win32")throw Error("Windows smoke test requires a hosted Windows runner");
     child=spawn(resolve("target/preview11/portable/Zareg Preview.exe"),[],{windowsHide:true,env:{...process.env,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port=9387 --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check",
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port=9387 --disable-gpu --force-renderer-accessibility",
       WEBVIEW2_USER_DATA_FOLDER:resolve("target/preview11/test-profile")}});
     child.stderr.on("data",b=>console.log(b.toString().slice(0,200)));
     let last;
-    for(let i=0;i<80;i++){
+    for(let i=0;i<55;i++){
       if(child.exitCode!==null)throw Error("Preview exited during startup "+child.exitCode);
       try{browser=await chromium.connectOverCDP("http://127.0.0.1:9387",{timeout:2500});break;}catch(e){last=e.message;await delay(400);}
     }
+    if(!browser)console.log(execFileSync("pwsh",["-NoProfile","-File","tools/inspect-preview.ps1",String(child.pid)],{encoding:"utf8",timeout:12000,windowsHide:true}));
     assert.ok(browser,"WebView2 debugger not available "+last?.slice(0,200));
     ctx=browser.contexts()[0];
     for(let i=0;i<30 && !page;i++){
@@ -45,6 +46,8 @@ try{
   assert.ok(await page.locator("html[data-preview]").count());
   assert.equal(await page.locator("#loginKey").count(),0);
   if(windows)await ctx.setOffline(true);
+  await mkdir("evidence",{recursive:true});
+  await page.screenshot({path:"evidence/"+(windows?"windows-start":"html-start")+".png",animations:"disabled"});
   await page.click("#helpLogin");
   await page.waitForSelector(".faq");
   assert.equal(await page.locator(".faq").count(),4);
