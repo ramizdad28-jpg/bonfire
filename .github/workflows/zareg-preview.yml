@@ -25,6 +25,7 @@ jobs:
       - name: Test UI and local media without any production service
         run: |
           npm install --prefix tools --no-save --ignore-scripts playwright@1.56.1 esbuild@0.25.12 ws@8.18.3
+          node tools/baseline-devices.mjs
           node tools/preview-original.mjs
           node tools/ui-browser.mjs
           node tools/gallery.mjs

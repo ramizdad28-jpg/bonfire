@@ -649,7 +649,7 @@ export class Hub extends DurableObject {
       }
       ws.serializeAttachment({ user, client, epoch, profileText, groups:m.groups===true, loginHash, privateMedia: m.privateMedia === true, room: null, session: null, tracks: [], status: "" });
       this.sql.exec("UPDATE users SET last_seen = ? WHERE id = ?", Date.now(), user.id);
-      this.send(ws, { t: "ready", one:true, liquid:true, cardGuard:true, writeReceipt:true, profileText, me: user, users: this.usersList(user.id), channels: [], privateChats:true, groups:m.groups===true ? this.groupsFor(user.id) : [],
+      this.send(ws, { t: "ready", one:true, liquid:true, cardGuard:true, writeReceipt:true, statusReceipt:true, historyReceipt:true, profileText, me: user, users: this.usersList(user.id), channels: [], privateChats:true, groups:m.groups===true ? this.groupsFor(user.id) : [],
         presence: this.presenceFor(user.id), dms: this.myDms(user.id).filter((d) => this.isFriend(user.id, d.channel.split(":").find((x) => x !== "dm" && x !== user.id))), realtime: !!this.env.REALTIME_APP_SECRET && this.env.REALTIME_APP_ID !== "CHANGE-ME" });
       this.broadcastPresence(ws);
       if ((await this.ctx.storage.getAlarm()||Infinity)>Date.now()+60000) await this.ctx.storage.setAlarm(Date.now()+60000);
@@ -789,7 +789,7 @@ export class Hub extends DurableObject {
           const rows = this.sql.exec(
             "SELECT id, channel, user_id, text, image, ts, extra FROM messages WHERE channel = ? AND id < ? ORDER BY id DESC LIMIT 50",
             String(m.channel), before).toArray().reverse();
-          return this.send(ws, { t: "history", channel: m.channel, seen:this.sql.exec("SELECT uid,seen FROM receipts WHERE channel=?",m.channel).toArray(), messages: rows.map(row => this.attachment(ws, row)), more: rows.length === 50 });
+          return this.send(ws, { t: "history", channel: m.channel, ref:typeof m.ref==="string"?m.ref.slice(0,48):undefined, seen:this.sql.exec("SELECT uid,seen FROM receipts WHERE channel=?",m.channel).toArray(), messages: rows.map(row => this.attachment(ws, row)), more: rows.length === 50 });
         }
         case "search": {
           const q = String(m.q || "").trim().slice(0, 64);
@@ -845,6 +845,9 @@ export class Hub extends DurableObject {
             other.serializeAttachment({...current,status:a.status,statusAt:a.statusAt,profileText:text??current.profileText});
             if(other!==ws && text!==undefined && current.profileText!==text)
               this.send(other,{t:"own_status",profileText:text});
+          }
+          if(m.setProfileText===true && typeof m.ref==="string" && /^[A-Za-z0-9-]{1,48}$/.test(m.ref)){
+            this.send(ws,{t:"status_written",ref:m.ref});
           }
           return this.broadcastPresence();
         }

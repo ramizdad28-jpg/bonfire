@@ -14,8 +14,8 @@ async function panel(name,title,cards){
     'main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:26px 22px}figure{margin:0}img{border-radius:8px;display:block;width:100%}figcaption{margin-bottom:10px;font-weight:600;color:#deebfc}'+
     '</style><h1>'+title+'</h1><main>'+blocks.join("")+'</main>');
   await page.evaluate(()=>Promise.all(Array.from(document.images,img=>img.decode())));
-  const jpg=await page.screenshot({fullPage:true,type:"jpeg",quality:86,path:"evidence/"+name+".jpg"});
-  if(name==="options")for(const part of jpg.toString("base64").match(/.{1,8000}/g))console.log("SHOT "+name+" "+part);
+  await page.screenshot({fullPage:true,type:"jpeg",quality:86,path:"evidence/"+name+".jpg"});
+
 }
 try{
   const pair=key=>[["before-"+key,screens[key]+" · 1.0.0"],["after-"+key,screens[key]+" · Preview"]];

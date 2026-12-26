@@ -18,7 +18,7 @@ await page.route("**/*",async route=>{
 });
 const snap=async(name,log=true)=>{
   await page.screenshot({path:"evidence/"+name+".png",animations:"disabled"});
-  if(log&&["sound","after-settings","failure"].includes(name)){
+  if(log&&name==="failure"){
     const jpg=await page.screenshot({type:"jpeg",quality:72,animations:"disabled"});
     for(const part of jpg.toString("base64").match(/.{1,8000}/g))console.log("SHOT "+name+" "+part);
   }

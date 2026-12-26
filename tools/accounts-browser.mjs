@@ -136,6 +136,7 @@ try{
   assert.equal(await A.inputValue("#msgInput"),"Отдельный черновик");
   await A.fill("#msgInput","");
   console.log("PASS unsent edit survived reconnect, peers saw the change, earlier draft survived");
+  for(let i=1;i<=55;i++)sql.exec("INSERT INTO messages(id,channel,user_id,text,ts) VALUES(?,?,?,?,?)",-i,ch,b.id,"Предыдущая страница "+i,Date.now()-i*60000);
   // Use a manual HTTPS route to prevent an automatic WS attempt during this check.
   await mode(A,"Только HTTPS");await state(A,"HTTPS");
   const hit=Promise.withResolvers(),gate=Promise.withResolvers();
@@ -159,7 +160,25 @@ try{
   assert.equal(sql.exec("SELECT COUNT(*) c FROM messages WHERE text IN (?,?)","Первая без ответа","Вторая в очереди").one().c,0);
   await A.screenshot({path:"evidence/test-check-delivery.png"});
   sql.exec("UPDATE messages SET text='Обновлено во второй сессии' WHERE channel=? AND text='Правка после разрыва'",ch);
-  await choose(A,"Сверить с чатом");await read(A,"Обновлено во второй сессии");
+  await close(A);
+  const paging=Promise.withResolvers(),resume=Promise.withResolvers();
+  const delayPage=async route=>{
+    const body=route.request().postDataJSON();
+    if(body.op==="send"){
+      const m=JSON.parse(body.raw);
+      if(m.t==="history"&&m.before){paging.resolve();await resume.promise;}
+    }
+    return route.fallback();
+  };
+  await A.route("**/api/relay",delayPage);
+  await A.click("#messages .more");
+  await Promise.race([paging.promise,A.waitForTimeout(6000).then(()=>{throw Error("history page never requested");})]);
+  await A.click("#reviewDelivery");await choose(A,"Сверить с чатом");
+  assert.doesNotMatch(await A.innerText("#toast"),/История обновлена/);
+  resume.resolve();
+  await read(A,"Предыдущая страница 55");await read(A,"Обновлено во второй сессии");
+  await A.unroute("**/api/relay",delayPage);
+  console.log("PASS queued reconciliation after older history page returned the edited row");
   await A.click("#reviewDelivery");
   await A.locator("#deliveryReview .tile").first().getByText("Вернуть в поле").click();
   assert.equal(await A.inputValue("#msgInput"),"Первая без ответа");
@@ -258,6 +277,31 @@ try{
   assert.equal(await A.inputValue("#msgInput"),"Личный черновик");
   await A.click("#groupList .chan");assert.equal(await A.inputValue("#msgInput"),"Черновик группы");
   console.log("PASS edits survive switching chats without replacing either draft");
+  // Close exactly when writing the status. The profile must remain editable
+  // with the unsaved value, and must not show a successful save.
+  await settings(A,"profile");
+  await A.fill("#editStatus","Снова на связи");
+  await A.evaluate(()=>{
+    const send=WebSocket.prototype.send;
+    WebSocket.prototype.send=function(data){
+      const m=JSON.parse(data);
+      if(m.t==="status"&&m.setProfileText){
+        WebSocket.prototype.send=send;
+        this.close();
+        throw new DOMException("Test close","InvalidStateError");
+      }
+      return send.call(this,data);
+    };
+  });
+  await A.click("#saveProfile");await wait(A,"#sectionBody .error");
+  assert.match(await A.innerText("#sectionBody .error"),/связ|подключ/i);
+  await state(A,"HTTPS");
+  assert.equal(await A.inputValue("#editStatus"),"Снова на связи");
+  await A.click("#saveProfile");await hide(A,"#modal");
+  assert.equal(hub.presenceFor(b.id)[a.id].status,"Снова на связи");
+  await A.reload();await state(A,"WebSocket");await settings(A,"profile");
+  assert.equal(await A.inputValue("#editStatus"),"Снова на связи");await close(A);
+  console.log("PASS dropped status submit kept editor open, explicit retry acknowledged, status restored on reload");
   assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);
   console.log("PASS real browser offline, input release, FAQ, auto-return muted, cancel return and chat after reconnection; no outside requests");
 } catch(e){

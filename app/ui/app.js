@@ -683,6 +683,7 @@ function onMessage(m) {
       if(!prefs.voice.mode)prefs.voice.mode=m.me?.handle&&!demo?"ptt":"vad";applyPttKey();
       if(!demo&&typeof m.profileText==="string")prefs.status=m.profileText;
       S.cardGuard=!!m.cardGuard;S.writeReceipt=!!m.writeReceipt;
+      S.statusReceipt=!!m.statusReceipt;S.historyReceipt=!!m.historyReceipt;
       S.liquid=!!m.liquid; S.me = m.me; S.realtime = m.realtime;
       S.users = new Map(m.users.map((u) => [u.id, u]));
       S.privateChats=m.privateChats===true; S.channels=m.groups||[]; S.presence=m.presence; S.more.clear(); S.typing.clear(); S.unread.clear();
@@ -705,6 +706,9 @@ function onMessage(m) {
       if (S.rejoin) { const r = S.rejoin; S.rejoin = null; if(permitted(r))joinRoom(r,true); }
       break;
     }
+    case "status_written":
+      if(profilePending?.kind==="status"&&m.ref===profilePending.message.ref)profilePending.resolve();
+      break;
     case "own_status":
       if(typeof m.profileText==="string" && !demo && m.profileText!==prefs.status){
         prefs.status=m.profileText;
@@ -770,7 +774,9 @@ function onMessage(m) {
     case "history": {
       receipts(m.channel,m.seen||[]);
       if(!permitted(m.channel))break;
-      const reviewing=histories.get(m.channel)?.review;
+      const pending=histories.get(m.channel);
+      if(S.historyReceipt && (!pending||pending.ref!==m.ref))break;
+      const reviewing=pending?.review;
       endHistory(m.channel);
       const cur = S.msgs.get(m.channel) || [];
       const rows=new Map(cur.map(row=>[row.id,row]));
@@ -778,7 +784,8 @@ function onMessage(m) {
       for(const row of m.messages)if(reviewing||!rows.has(row.id))rows.set(row.id,row);
       S.msgs.set(m.channel,[...rows.values()].sort((a,b)=>a.id-b.id));
       if(reviewing && S.text===m.channel)toast("История обновлена. Сверь сообщения перед повторной отправкой.");
-      S.more.set(m.channel, m.more);
+      if(!reviewing||!cur.length||!S.more.has(m.channel))S.more.set(m.channel,m.more);
+      if(pending?.reviewNext)requestHistory(m.channel,true);
       renderChannels();
       if (m.channel === S.text) renderMessages(cur.length === 0 ? "bottom" : "keep");
       break;
@@ -1199,26 +1206,31 @@ function endHistory(id){
 function clearHistoryRequests(){
   for(const id of histories.keys()) endHistory(id);
 }
-function requestHistory(id,review=false){
+function requestHistory(id,review=false,before){
   if(!permitted(id))return;
   const prev=histories.get(id);
   if(prev?.pending){
-    if(review)prev.review=true;
+    if(review){
+      if(prev.before){
+        prev.reviewNext=true;
+        toast("Загружаем предыдущие сообщения. Затем проверим последние.");
+      }else prev.review=true;
+    }
     return;
   }
-  const pending={pending:true,review};
+  const pending={pending:true,review,before,ref:crypto.randomUUID()};
   const fail=()=>{
     if(histories.get(id)!==pending)return;
     pending.pending=false;
     if(S.text===id){
-      if(pending.review)toast("История не обновилась. Проверь связь и повтори сверку.",6000);
+      if(pending.review||pending.reviewNext)toast("История не обновилась. Проверь связь и повтори сверку.",6000);
       renderMessages("keep");
     }
   };
   histories.set(id,pending);
   if(!online)return fail();
   pending.timer=setTimeout(fail,12000);
-  if(!send({t:"history",channel:id})){clearTimeout(pending.timer);fail();}
+  if(!send({t:"history",channel:id,before,ref:pending.ref})){clearTimeout(pending.timer);fail();}
 }
 function checkHistory(item){
   if(!permitted(item.channel)||!writes.entries.has(item.ref))return;
@@ -1478,7 +1490,10 @@ function renderMessages(scroll) {
     box.append(welcome);
   }
   if (S.more.get(S.text)) {
-    box.append(el("button", { class: "pill more", onclick: () => send({ t: "history", channel: S.text, before: list[0]?.id }) }, "Показать ещё"));
+    box.append(el("button",{class:"pill more",disabled:!!request?.pending,onclick:()=>{
+      requestHistory(S.text,false,S.msgs.get(S.text)?.[0]?.id);
+      renderMessages("keep");
+    }},request?.pending?"Загрузка…":"Показать ещё"));
   }
   let prev = null;
   for (const m of list) {
@@ -2228,13 +2243,18 @@ function profileControls(){
       if(hasCardChanges){checkCurrent();await submitProfile(card);}
       if(!current())return;
       const changedStatus=status.value.trim()!==initialStatus;
-      if(changedStatus)prefs.status=status.value.trim();
+      if(changedStatus){
+        const next=status.value.trim();
+        if(!demo&&!await updateGame(true,next))
+          throw Error("Связь прервалась. Проверь статус после подключения и повтори сохранение.");
+        if(account!==auth)return;
+        prefs.status=next;
+      }
       if(demo)await rememberDemoProfile();
-      if(!savePrefs())return;
-      const sent=await updateGame(changedStatus);
-      if(!stage.isConnected || auth!==account)return;
+      if(!savePrefs()||!stage.isConnected||auth!==account)return;
       renderAll();closeModal();
-      toast(demo?"Изменения сохранены в демо":sent?"Профиль сохранён":"Статус сохранён здесь. Передадим его при подключении.");
+      toast(demo?"Изменения сохранены в демо":changedStatus&&!S.statusReceipt?
+        "Статус отправлен. Сервер не поддерживает подтверждение.":"Профиль сохранён");
     }catch(e){error.textContent=e.message||String(e);sfx("error");}
     finally{for(const c of [save,...controls])c.disabled=false;}
   },"primary");
@@ -2787,15 +2807,18 @@ function activitySettings(){
  btn("Проверить сеть",diagnose),btn("Копия переписки",openLibrary));
 }
 let currentGame="",lastGame=null;
-async function updateGame(setProfileText=false){
+async function updateGame(setProfileText=false,next){
  if(!online||demo||!S.me?.handle)return false;
  const socket=ws,uid=S.me.id;
  const game=prefs.showGame!==false?await invoke("playing").catch(()=>null):null;
  if(!online||demo||socket!==ws||S.me?.id!==uid)return false;
  currentGame=prefs.showGame===false?"":game||"";
- const value=[prefs.looking?"Ищу компанию":"",currentGame?"🎮 "+currentGame:"",prefs.status].filter(Boolean).join(" · ").slice(0,60).replace(/[\uD800-\uDBFF]$/,"");
+ const profileText=setProfileText?next:prefs.status||"";
+ const value=[prefs.looking?"Ищу компанию":"",currentGame?"🎮 "+currentGame:"",profileText].filter(Boolean).join(" · ").slice(0,60).replace(/[\uD800-\uDBFF]$/,"");
  if(lastGame===value&&!setProfileText)return true;
- if(!send({t:"status",status:value,profileText:prefs.status||"",setProfileText}))return false;
+ const message={t:"status",status:value,profileText,setProfileText};
+ if(setProfileText&&S.statusReceipt)await submitProfile({...message,ref:crypto.randomUUID()});
+ else if(!send(message))return false;
  lastGame=value;
  return true;
 }

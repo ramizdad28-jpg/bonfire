@@ -146,7 +146,7 @@ test("replacement on a recycled mid detaches the old audio graph",async t=>{
   const old={kind:"audio"},next={kind:"audio"};
   const add=track=>v.gotTrack({transceiver:{mid:"3"},track});
   add(old);const previous=rec.nodes.el;
-  old.onended();add(next);add(next);
+  old.onended?.();add(next);add(next);
   assert.equal(previous.srcObject,null);
   assert.equal(old.onended,null);
   assert.equal(rec.nodes.el.srcObject.getAudioTracks()[0],next);
