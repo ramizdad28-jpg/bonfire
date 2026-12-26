@@ -48,6 +48,7 @@ try{
   await A.fill("#loginKey","bf-"+"9".repeat(48));await A.click("#loginForm [type=submit]");
   await A.waitForFunction(()=>document.querySelector("#loginError").textContent.includes("не работает"));
   await signIn(A,one,"Аня","anya_test");
+  console.log("PASS bad credentials did not trigger a transport switch");
   await signIn(B,two,"Олег","oleg_test");
   await wait(A,"#dmList .chan");await wait(B,"#dmList .chan");
   assert.equal(await A.innerText("#meName"),"Аня");assert.equal(await B.innerText("#meName"),"Олег");

@@ -18,7 +18,7 @@ function setup(){
   const ctx=vm.createContext({
     crypto,WebSocket,Relay,auth:{server:"https://example.invalid",key:"test"},
     prefs:{},ws:null,wsTimer:null,wsBackoff:1000,voice:null,rpcWait:new Map(),S:{speaking:new Set()},demo:false,settingsOpen:false,sfx(){},profilePending:null,titleOf:id=>id,
-    $:()=>({classList:{toggle(){}},dataset:{}}),finishFirst(){},circleStop:null,musicLevel(){},callUI(){},discardRec(){},endRing(){},stopWatching(){},renderAll(){},onMessage(){},
+    $:()=>({classList:{toggle(){}},dataset:{},replaceChildren(){}}),closePop(){},closeModal(){},toggleFriends(){},clearLogin(){},wipeArchive(){},clearMedia(){},seenBy:new Map(),showLogin(){},finishFirst(){},circleStop:null,musicLevel(){},callUI(){},discardRec(){},endRing(){},stopWatching(){},renderAll(){},onMessage(){},
     setInterval(){},invoke(){return new Promise(()=>{});},
     setTimeout(fn,ms){timers.set(++next,{fn,ms});return next;},
     clearTimeout(id){timers.delete(id);}
@@ -67,4 +67,12 @@ test("failed HTTPS writes do not replay messages",async()=>{
   socket.send('{"t":"msg"}');
   assert.equal((await closed).code,1006);
   assert.equal(sends,1);
+});
+test("rejected credentials do not silently change the next login to HTTPS",()=>{
+  const {ctx}=setup();
+  Object.assign(ctx.S,{users:new Map(),msgs:new Map()});
+  ctx.ws.onclose({code:4003});
+  ctx.auth={server:"https://example.invalid",key:"test"};
+  ctx.connect();
+  assert.ok(ctx.ws instanceof ctx.WebSocket);
 });

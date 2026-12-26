@@ -131,3 +131,24 @@ test("normal screen stop closes both media lines but keeps microphone",async t=>
   assert.equal(f.ops.at(-1)[0],"close");assert.equal(f.ops.at(-1)[1].tracks.length,2);
   assert.deepEqual(f.live(),["default","default"]);
 });
+
+test("replacement on a recycled mid detaches the old audio graph",async t=>{
+  const {v}=fixture(t), initial=Object.getOwnPropertyDescriptor(globalThis,"Audio");
+  Object.defineProperty(globalThis,"Audio",{value:class {play(){return Promise.resolve();}},configurable:true});
+  t.after(()=>initial?Object.defineProperty(globalThis,"Audio",initial):delete globalThis.Audio);
+  await v.join();
+  const key="friend:mic",events=[];
+  v.onRemote=event=>events.push(event.type);
+  v.byMid.set("3",key);
+  v.wanted={[key]:{userId:"friend"}};
+  const rec={kind:"audio",role:"mic",userId:"friend"};
+  v.pulled.set(key,rec);
+  const old={kind:"audio"},next={kind:"audio"};
+  const add=track=>v.gotTrack({transceiver:{mid:"3"},track});
+  add(old);const previous=rec.nodes.el;
+  old.onended();add(next);add(next);
+  assert.equal(previous.srcObject,null);
+  assert.equal(old.onended,null);
+  assert.equal(rec.nodes.el.srcObject.getAudioTracks()[0],next);
+  assert.deepEqual(events,["added","unavailable","removed","added"]);
+});

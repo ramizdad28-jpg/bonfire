@@ -424,6 +424,7 @@ export class Voice {
     const rec = this.pulled.get(key);
     if (!rec) return;
     clearTimeout(rec.expect);
+    if(rec.track && rec.track!==e.track)this.dropNodes(key);
     rec.track = e.track;
     if(rec.role==="mic")rec.track.onended=()=>this.missingAudio(key,rec);
     this.attach(key);

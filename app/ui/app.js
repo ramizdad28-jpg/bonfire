@@ -613,7 +613,8 @@ function connect() {
     if(ws!==socket)return;
     finishFirst();circleStop?.();discardRec();ws=null;online=false;clearTimeout(watchdog);
     if(settingsOpen && settingsTab==="voice") closeModal();
-    if(!prefs.https && !socket.manual){
+    if(e.code===4003){fallback=false;failures=0;wsBackoff=1000;}
+    else if(!prefs.https && !socket.manual){
       if(!relay){fallback=true;failures=0;}
       else if(++failures>=2){fallback=false;failures=0;}
     }
@@ -1804,7 +1805,7 @@ function voiceControls(body) {
     cancelKey=()=>done(null);
     setTimeout(() => { if(!capturing)return; addEventListener("keydown", kd, true); addEventListener("mousedown", md, true); }, 0);
   };
-  const pttRow = el("div", { class: "row" }, el("span", { class: "muted", style: "flex-grow:1" }, "Клавиша (работает и поверх игры)"), keyBtn);
+  const pttRow = el("div", { class: "row" }, el("span", { class: "muted", style: "flex-grow:1" }, demo?"Клавиша в профиле демо · без передачи звука":"Клавиша (работает и поверх игры)"), keyBtn);
   const modeBtns = ["ptt", "vad"].map((mode) => el("button", { class: `pill ${v.mode === mode ? "on" : ""}`, onclick: () => {
     v.mode = mode; save(); if (voice) { voice.setPtt(false); voice.settings.mode = mode; voice.applyGate(); renderChannels(); }
     modeBtns.forEach((b, i) => b.classList.toggle("on", ["ptt", "vad"][i] === mode));
@@ -2438,7 +2439,7 @@ function mediaNode(m){
  const path=m.image,ex=meta(m);
  if(/\.(webp|jpg|png|gif)$/.test(path))return photoView(path,ex.sticker?"sticker":"clipMedia");
  const audio=path.endsWith(".opus"),video=/\.(mp4|webm)$/.test(path);
- const download=btn("Сохранить",async()=>{try{const {blob,ext}=await getMedia(path);toast(await invoke("save_media",{data:await encode(blob),ext}));}catch(e){toast(String(e));}});
+ const download=demo?note("Локальный файл демо"):btn("Сохранить",async()=>{try{const {blob,ext}=await getMedia(path);toast(await invoke("save_media",{data:await encode(blob),ext}));}catch(e){toast(String(e));}});
  if(ex.file==="Стикеры.zpack")return btn("Добавить набор стикеров",()=>importPack(path));
  if(!audio&&!video)return wrap(el("span",{},ex.file||"Документ .bin"),download);
  const holder=el("div",{}),load=async()=>{
@@ -2537,7 +2538,7 @@ function simulate(m){
  }
  if(m.t==="card"){
    const {t,...card}=m;Object.assign(user(id),card);
-   verifyCard();renderAll();rememberDemoProfile().catch(()=>toast("Не удалось сохранить данные демо"));return;
+   verifyCard();renderAll();return;
  }
  if(m.t==="search")return showSearch({q:m.q,messages:[...sampleLog.values()].flat().filter(x=>x.text?.toLowerCase().includes(m.q.toLowerCase()))});
  if(m.t==="manage"){const g=group(m.channel);if(m.pic)g.pic=m.pic;if(m.add)g.members.push(m.add);if(m.remove)g.members=g.members.filter(x=>x!==m.remove);renderAll();return;}
@@ -3021,5 +3022,5 @@ if(previewOnly){
 } else {
   invoke("tray_mode",{enabled:!!prefs.tray}).catch(()=>{});
   checkUpdate();setInterval(checkUpdate,3*3600*1000);
-  applyPttKey();resume();
+  resume();
 }
