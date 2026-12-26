@@ -34,7 +34,7 @@ async function settings(id) {
 try {
   await page.goto(origin);
   await page.locator("#demo").waitFor();
-  await snap("after-login");
+  await snap("after-login",false);
   await ctx.setOffline(true);
   await click("#helpLogin");
   assert.equal(await page.locator(".faq").count(),4);
@@ -45,17 +45,17 @@ try {
   await close();await ctx.setOffline(false);
   await click("#demo");
   await page.locator(".msg").first().waitFor();
-  await snap("after-chat");
+  await snap("after-chat",false);
   await click("#call");await page.locator("#callBoard").waitFor();
   assert.equal(await page.locator(".livePeer").count(),3);
-  await snap("after-call");
+  await snap("after-call",false);
   await click("#callMic");
   assert.match(await text("#callMic"),/Включить/);
   await click("#dmList .chan");assert.match(await text("#callLocation"),/После девяти/);
   await click("#callLocation");assert.match(await text("#chanName"),/После девяти/);
   await click("#leaveBtn");
   await click("#micBtn");
-  await settings("profile");await snap("after-profile");
+  await settings("profile");await snap("after-profile",false);
   await fill("#editName","Временное имя");await close();assert.equal(await text("#meName"),"Ты");
   await settings("profile");
   await fill("#editName","Ника");await fill("#editStatus","До вечера");await fill("#editBio","Люблю рисовать.");
@@ -69,7 +69,7 @@ try {
   const themes=["graphite","ocean","forest","sunset","rose","lavender"];
   for(const id of themes){
     await click('.swatch[data-id="'+id+'"]');
-    await page.getByText("Применить",{exact:true}).filter({visible:true}).first().click();
+    await page.locator("#sectionBody").getByText("Применить",{exact:true}).click();
     await close();
     await page.evaluate(()=>document.querySelector("#toast").classList.add("hidden"));
     assert.equal(await page.getAttribute("html","data-theme"),id);

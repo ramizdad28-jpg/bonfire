@@ -1132,6 +1132,7 @@ function participants(){
 }
 function renderChannels(){
   const gl=$("groupList"),dl=$("dmList");
+  const box=$("messages"),atEnd=box.scrollHeight-box.scrollTop-box.clientHeight<45;
   gl.replaceChildren();dl.replaceChildren();
   const match=$("filter").value.trim().toLocaleLowerCase();
   const row=(id,label,pic,sub)=>{
@@ -1196,6 +1197,7 @@ function renderChannels(){
         icon("screen"),watching?"Закрыть экран":"Смотреть экран"):null);
   }));
   renderVoiceBar();
+  if(atEnd)box.scrollTop=box.scrollHeight;
 }
 $("filter").oninput=renderChannels;
 $("backToChat").onclick=$("showRooms").onclick=()=>$("main").classList.toggle("showRooms");
@@ -2475,7 +2477,7 @@ function enterDemo() {
   }
   online=true;auth=null;
   const users=["Ты","Лиса","Марк","Соня","Лёша"].map((name,i)=>({
-    id:String(i+1).repeat(12),name,handle:["me","fox","mark","sonya","alex"][i],
+    id:String(i+1).repeat(12),name,handle:["demo","fox","mark","sonya","alex"][i],
     portrait:["self","fox","bird","cat","bear"][i],
     color:["#87e6cc","#ffbf82","#75c6ed","#d3a6ff","#ffc56c"][i],rel:i?"friend":"me"
   }));
