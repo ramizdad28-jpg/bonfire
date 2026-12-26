@@ -77,3 +77,18 @@ test("rejected credentials do not silently change the next login to HTTPS",()=>{
   ctx.connect();
   assert.ok(ctx.ws instanceof ctx.WebSocket);
 });
+
+for(const state of [1,2,3])test("manual reconnect retires active media once, previous socket state="+state,()=>{
+  const {ctx}=setup();
+  let tracks=0,recordings=0,circles=0;
+  const old=ctx.ws;
+  old.onmessage({data:'{"t":"ready"}'});
+  ctx.S.room="friends";old.readyState=state;
+  ctx.voice={leave(){tracks++;}};
+  ctx.circleStop=()=>circles++;ctx.discardRec=()=>recordings++;
+  ctx.reconnectNow();
+  old.onclose({code:1006});
+  assert.equal(ctx.S.rejoin,"friends");
+  assert.notEqual(ctx.ws,old);
+  assert.deepEqual([tracks,recordings,circles],[1,1,1]);
+});

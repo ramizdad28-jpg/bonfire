@@ -522,10 +522,11 @@ function reconnectNow() {
   if (demo || !auth) return;
   clearTimeout(wsTimer);
   const old=ws;
-  if (old && old.readyState < 2) {
+  if (old) {
+    // close may already be queued while audio capture is still live.
     old.manual=true;
     old.onclose({code:1000});
-    old.close();
+    if (old.readyState < 2) old.close();
   }
   clearTimeout(wsTimer);
   connect();
@@ -768,6 +769,7 @@ function onMessage(m) {
     case "changed":{
       if(!permitted(m.message.channel))break;
       writes.echo("changed",m.message);
+      histories.get(m.message.channel)?.live.set(m.message.id,m.message);
       const list=S.msgs.get(m.message.channel)||[],i=list.findIndex(x=>x.id===m.message.id);
       if(i>=0){
         const r=meta(m.message).reactions||{},old=meta(list[i]).reactions||{};
@@ -791,12 +793,19 @@ function onMessage(m) {
         if(m.channel===S.text)renderMessages("keep");
         break;
       }
-      const reviewing=pending.review && !pending.timedOut;
+      const reviewing=pending.review;
       receipts(m.channel,m.seen||[]);
       const cur = S.msgs.get(m.channel) || [];
       const rows=new Map(cur.map(row=>[row.id,row]));
       // A review is an explicit refresh, including edits to cached rows.
-      for(const row of m.messages)if(reviewing||!rows.has(row.id))rows.set(row.id,row);
+      // Changes delivered since the request take precedence over a delayed
+      // snapshot. A deleted row must never reappear on a refresh.
+      for(const row of m.messages){
+        if(pending.live.has(row.id)){
+          const live=pending.live.get(row.id);
+          if(live)rows.set(row.id,live);else rows.delete(row.id);
+        } else if(reviewing||!rows.has(row.id))rows.set(row.id,row);
+      }
       S.msgs.set(m.channel,[...rows.values()].sort((a,b)=>a.id-b.id));
       if(reviewing && S.text===m.channel)toast(S.historyReceipt?
         "История обновлена. Сверь сообщения перед повторной отправкой.":
@@ -833,6 +842,7 @@ function onMessage(m) {
     }
     case "msg_deleted":
       clearMedia();
+      for(const pending of histories.values())pending.live.set(m.id,null);
       for (const list of S.msgs.values()) { const i = list.findIndex((x) => x.id === m.id); if (i >= 0) list.splice(i, 1); }
       renderMessages("keep");renderChannels();
       break;
@@ -1163,6 +1173,7 @@ const titleOf = id => isDm(id) ? user(dmOther(id)).name : group(id)?.name;
 function reconcile() {
   writes.retain(S.me?.id,permitted);pruneCompositions();
   if(ringing&&!permitted(ringing.room))endRing();
+  for (const id of histories.keys())if(!permitted(id))endHistory(id);
   for (const map of [S.dms,S.msgs,S.unread,S.more]) for (const id of map.keys()) if (!permitted(id)) map.delete(id);
   if (S.room && !permitted(S.room)) leaveRoom(true);
   if (S.text && !permitted(S.text)) { cancelCompose(); S.text=null; S.typing.clear(); $("msgInput").value=""; closeModal(); }
@@ -1239,7 +1250,7 @@ function requestHistory(id,review=false,before){
     if(review || !prev.followUp)prev.followUp={review,before};
     return;
   }
-  const pending={pending:true,review,before,ref:crypto.randomUUID()};
+  const pending={pending:true,review,before,ref:crypto.randomUUID(),live:new Map()};
   const fail=(expired=false)=>{
     if(histories.get(id)!==pending)return;
     pending.pending=false;

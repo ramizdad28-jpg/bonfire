@@ -32,3 +32,25 @@ test("a late "+page+" page cannot confirm the review after timeout, identifiers=
   assert.equal(notices.length,1);
   assert.equal(S.msgs.get("dm").at(-1).text,"edited");
 });
+
+for(const historyReceipt of [false,true])test("a single slow review merges edits without resurrecting deleted rows, identifiers="+historyReceipt,()=>{
+  const S={historyReceipt,more:new Map(),text:"dm",msgs:new Map([["dm",[{id:20,text:"old"},{id:21,text:"old"},{id:22,text:"old"}]]])};
+  let timer,sent;
+  const h=new Map(),notices=[];
+  const c=vm.createContext({crypto,histories:h,S,online:true,permitted:()=>true,renderMessages(){},renderChannels(){},receipts(){},
+    writes:{echo(){}},clearMedia(){},burst(){},meta:()=>({}),toast:t=>notices.push(t),
+    setTimeout:cb=>{timer=cb;return 1;},clearTimeout(){},send:m=>{sent=m;return true;}});
+  const changes=app.slice(app.indexOf('case "changed":'),app.indexOf('case "seen":'));
+  const deletions=app.slice(app.indexOf('case "msg_deleted":'),app.indexOf('case "typing":'));
+  vm.runInContext(requests+receive+'function event(m){switch(m.t){'+changes+deletions+'}}',c);
+  c.requestHistory("dm",true);
+  timer();
+  notices.length=0;
+  c.event({t:"changed",message:{id:21,text:"live",channel:"dm"}});
+  c.event({t:"msg_deleted",id:22});
+  c.receive({t:"history",channel:"dm",ref:historyReceipt?sent.ref:undefined,
+    messages:[{id:20,text:"delayed"},{id:21,text:"stale"},{id:22,text:"deleted"}]});
+  assert.equal(notices.length,1);
+  assert.equal(h.size,0);
+  assert.deepEqual(Array.from(S.msgs.get("dm"),row=>row.text),["delayed","live"]);
+});

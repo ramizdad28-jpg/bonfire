@@ -30,7 +30,7 @@ async function account(id,key,name,handle){
   await p.fill("#loginKey",key);await p.click("#loginForm [type=submit]");
   await p.fill("#setupName",name);await p.fill("#setupHandle",handle);
   await p.click("#setupForm [type=submit]");await p.locator("#setup").waitFor({state:"hidden"});
-  await p.click("#dmList .chan");return p;
+  return p;
 }
 const send=async(p,t)=>{await p.fill("#msgInput",t);await p.press("#msgInput","Enter");};
 const heard=(p,hz)=>p.waitForFunction(h=>{const s=window.spectrum();return s.live&&s.db>-55&&Math.abs(h-s.hz)<80;},hz);
@@ -38,6 +38,7 @@ try{
   await mkdir("evidence",{recursive:true});
   const A=await account(1,one,"Аня","anya_test");
   const B=await account(2,two,"Олег","oleg_test");
+  await Promise.all([A.click("#dmList .chan"),B.click("#dmList .chan")]);
   await send(B,"Первая версия");await read(A,"Первая версия");
   await A.click("#call");await B.click("#ringAnswer");await Promise.all([heard(A,880),heard(B,440)]);
   console.log("PASS v1.0.0 Hub, two logins, chat and actual RTP both ways");
