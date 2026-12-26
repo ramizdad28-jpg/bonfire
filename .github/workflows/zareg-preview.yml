@@ -27,6 +27,7 @@ jobs:
           npm install --prefix tools --no-save --ignore-scripts playwright@1.56.1 esbuild@0.25.12 ws@8.18.3
           node tools/preview-original.mjs
           node tools/ui-browser.mjs
+          node tools/gallery.mjs
           node tools/media-browser.mjs
           node tools/accounts-browser.mjs
       - name: Assemble and verify self-contained preview
@@ -65,25 +66,10 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: Prepare isolated preview workspace
-        run: |
-          node tools/package-preview.mjs windows
       - name: Rust client tests
         run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml
-      - name: Portable offline build
-        working-directory: target/preview11/app
-        run: npx --yes @tauri-apps/cli@2.13.1 build --no-bundle -- --locked
-      - name: Collect files
-        shell: pwsh
-        run: |
-          $dest = "target/preview11/portable"
-          New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          Copy-Item -LiteralPath "target/windows-build/release/bonfire.exe" -Destination "$dest/Zareg Preview.exe"
-          Get-ChildItem -LiteralPath "target/windows-build/release" -Filter "*.dll" | Copy-Item -Destination $dest
-          Copy-Item -LiteralPath "PREVIEW.md" -Destination $dest
-          Push-Location $dest
-          Get-ChildItem -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } | Tee-Object -FilePath SHA256SUMS.txt
-          Pop-Location
+      - name: Stage and collect the portable offline build
+        run: ./tools/build-preview.ps1
       - run: ./tools/hosted-webview.ps1
       - name: Launch portable preview in hosted WebView2
         run: ./tools/inspect-preview.ps1

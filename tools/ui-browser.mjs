@@ -42,7 +42,7 @@ try {
   for(const faq of await page.locator(".faq").all())await faq.evaluate(d=>d.open=true);
   assert.match(await text("#sectionBody"),/ms-settings:privacy-microphone/);
   assert.match(await text("#sectionBody"),/WebSocket/);
-  await snap("offline-help",false);
+  await snap("offline-help");
   await close();await ctx.setOffline(false);
   await click("#demo");
   await page.locator(".msg").first().waitFor();
@@ -138,7 +138,7 @@ try {
   await photo();await click("#cropMore");await click("#cropMore");
   assert.equal(await page.inputValue("#cropZoom"),"120");
   await page.press("#cropStage","Shift+ArrowLeft");
-  await snap("avatar-crop",false);
+  await snap("avatar-crop");
   await click("#cropApply");await page.locator(".identity img").waitFor();
   await fill("#editName","Александра-Виктория Мир");
   await click("#saveProfile");

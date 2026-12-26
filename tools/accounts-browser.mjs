@@ -14,8 +14,8 @@ const choose=(p,label)=>p.getByRole("button",{name:label,exact:true}).first().cl
 const say=async(p,t)=>{await p.fill("#msgInput",t);await p.press("#msgInput","Enter");};
 const read=(p,t)=>p.locator(".msg .text").filter({hasText:t}).first().waitFor();
 const state=(p,label)=>p.waitForFunction(t=>document.querySelector("#serverName")?.innerText==="На связи · "+t,label);
-const audible=(p,hz)=>p.waitForFunction(h=>{const s=window.spectrum();return s.db>-55&&Math.abs(h-s.hz)<80;},hz);
-const silent=p=>p.waitForFunction(()=>window.spectrum().db<-65);
+const audible=(p,hz)=>p.waitForFunction(h=>{const s=window.spectrum();return s.live&&s.db>-55&&Math.abs(h-s.hz)<80;},hz);
+const silent=p=>p.waitForFunction(()=>{const s=window.spectrum();return s.live&&s.db<-65;});
 const streamsStopped=p=>p.evaluate(()=>window.deviceStreams.every(s=>s.getTracks().every(t=>t.readyState==="ended")));
 const settings=async(p,id)=>{await p.click("#settingsBtn");if(id!=="profile")await p.click('[data-tab="'+id+'"]');};
 const close=p=>p.keyboard.press("Escape");
@@ -170,6 +170,8 @@ try{
   console.log("PASS failed HTTPS queue retained two writes, no automatic replay, manual check and no draft overwrite");
   await mode(A,"Авто");await state(A,"WebSocket");
   await A.click("#call");await wait(B,"#ringAnswer");await B.click("#ringAnswer");
+  await wait(A,"#callBoard");await wait(B,"#callBoard");
+  await wait(A,"#live .livePeer:nth-child(2)");await wait(B,"#live .livePeer:nth-child(2)");
   await Promise.all([audible(A,880),audible(B,1320)]);
   const old=hub.presenceFor(b.id)[a.id].session;
   assert.ok(old);

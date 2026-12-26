@@ -95,11 +95,14 @@ export function testShell({hz,account}) {
         const src=ctx.createMediaStreamSource(new MediaStream([ev.track]));
         an.smoothingTimeConstant=0;an.fftSize=1024;
         src.connect(an);const monitor=ctx.createGain();monitor.gain.value=0;an.connect(monitor);monitor.connect(ctx.destination);ctx.resume();
-        window.monitor={ctx,an,src,monitor};
+        window.monitor={ctx,an,src,monitor,track:ev.track,pc:this};
         window.spectrum=()=>{
+          // Chrome can retain the final FFT frame even after a context closed.
+          if(ctx.state!=="running"||window.peer!==this||this.connectionState!=="connected"||
+              ev.track.readyState!=="live"||ev.track.muted)return {hz:0,db:-150,live:false};
           const data=new Float32Array(an.frequencyBinCount);an.getFloatFrequencyData(data);
           const db=Math.max(...data);
-          return {hz:Math.round(data.indexOf(db)*ctx.sampleRate/an.fftSize),db:Number.isFinite(db)?Math.round(db):-150};
+          return {hz:Math.round(data.indexOf(db)*ctx.sampleRate/an.fftSize),db:Number.isFinite(db)?Math.round(db):-150,live:true};
         };
         ev.track.addEventListener("ended",()=>ctx.close().catch(()=>{}));
       });

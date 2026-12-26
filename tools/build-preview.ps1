@@ -1,19 +1,28 @@
-# Build the isolated Windows preview from this checkout. Only packaged demo data.
+# Build and collect the isolated portable program on an ephemeral GitHub runner.
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path "$PSScriptRoot\..").Path
-$stage = Join-Path $root 'target\preview100'
-New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item "$root\app\ui\*" -Destination $stage -Force
-$file = Join-Path $stage 'app.js'
-$source = [IO.File]::ReadAllText($file)
-$source = $source.Replace('checkUpdate();','').Replace('setInterval(checkUpdate, 3 * 3600 * 1000);','')
-$source = $source -replace '(?m)^resume\(\);\s*$','demo=true;wizardPreview=true;showSetup();'
-if ($source -notmatch 'wizardPreview=true;showSetup' -or $source -match '(?m)^resume\(') { throw 'Preview startup mismatch' }
-[IO.File]::WriteAllText($file,$source)
-$config = Join-Path $root 'target\preview100.json'
-[IO.File]::WriteAllText($config,'{"productName":"Zareg 1.0 Preview","identifier":"com.ramveric.zareg.preview100","build":{"frontendDist":"../../target/preview100"}}')
-Push-Location "$root\app"
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or -not $IsWindows) { throw 'Hosted Windows only' }
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+Push-Location -LiteralPath $root
 try {
-  cargo tauri build --no-bundle --config $config -- --locked
-  if ($LASTEXITCODE) {throw 'Build failed'}
-} finally {Pop-Location}
+    $env:CARGO_TARGET_DIR = Join-Path $root 'target/windows-build'
+    node tools/package-preview.mjs windows
+    if ($LASTEXITCODE) { throw 'Preview staging failed' }
+    Push-Location -LiteralPath 'target/preview11/app'
+    try {
+        npx --yes @tauri-apps/cli@2.13.1 build --no-bundle -- --locked
+        if ($LASTEXITCODE) { throw 'Portable preview build failed' }
+    } finally { Pop-Location }
+
+    $dest = 'target/preview11/portable'
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Copy-Item -LiteralPath 'target/windows-build/release/bonfire.exe' -Destination "$dest/Zareg Preview.exe"
+    Get-ChildItem -LiteralPath 'target/windows-build/release' -Filter '*.dll' | Copy-Item -Destination $dest
+    Copy-Item -LiteralPath 'PREVIEW.md' -Destination $dest
+    Push-Location -LiteralPath $dest
+    try {
+        Get-ChildItem -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
+            Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } |
+            Tee-Object -FilePath SHA256SUMS.txt
+    } finally { Pop-Location }
+} finally { Pop-Location }

@@ -93,6 +93,12 @@ try {
     Invoke-PreviewButton 'Открыть демо'
     $null = Find-PreviewNode 'Ребят, сегодня собираемся?'
     Save-PreviewFrame 'windows-chat'
+    $inputField = Find-PreviewNode 'Сообщение' 'Edit'
+    $valuePattern = $inputField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $valuePattern.SetValue('Проверка сообщения в WebView2')
+    Invoke-PreviewButton 'Отправить'
+    $null = Find-PreviewNode 'Проверка сообщения в WebView2' 'Text'
+    if ($valuePattern.Current.Value) { throw 'Message stayed in the composer' }
     Invoke-PreviewButton 'Тест звонка'
     $null = Find-PreviewNode 'Звонок · После девяти · 3'
     Invoke-PreviewButton 'Выключить микрофон'
@@ -121,7 +127,7 @@ try {
     Invoke-PreviewButton 'Внешний вид'
     $null = Find-PreviewNode 'Предпросмотр · Ocean'
     Save-PreviewFrame 'windows-after-restart'
-    Write-Output 'PASS Windows WebView2 executable, help, demo, call, mute, profile, recovery, Ocean and mute persisted on relaunch'
+    Write-Output 'PASS Windows WebView2 executable, help, demo, chat send, call, mute, profile, recovery, Ocean and mute persisted on relaunch'
 } catch {
     if ($root -and $app -and -not $app.HasExited) {
         $nodes = $root.FindAll($tree,[System.Windows.Automation.Condition]::TrueCondition)
