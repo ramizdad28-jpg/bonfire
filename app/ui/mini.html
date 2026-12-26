@@ -1,1 +1,22 @@
-<!doctype html><html lang="ru"><meta charset="utf-8"><title>Zareg</title><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="glass.css"><body><div id="app" class="mini"><b id="room">Zareg</b><div class="wrap"><button id="micBtn" class="pill">Микрофон</button><button id="deafBtn" class="pill">Звук</button><button id="exit" class="pill danger">Выйти</button></div></div><script src="mini.js"></script></body></html>
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Звонок · Zareg</title>
+  <link rel="stylesheet" href="mini.css">
+</head>
+<body>
+  <main>
+    <div class="location"><strong id="room">Звонок</strong><span id="count"></span></div>
+    <div id="people">Ждём данные звонка…</div>
+    <div id="status" role="status">Подключение…</div>
+    <div id="controls">
+      <button id="micBtn" disabled>Микрофон</button>
+      <button id="deafBtn" disabled>Звук</button>
+      <button id="exit" disabled>Выйти</button>
+    </div>
+  </main>
+  <script type="module" src="mini.js"></script>
+</body>
+</html>

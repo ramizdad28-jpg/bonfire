@@ -2058,6 +2058,7 @@ function appearance(forced=null,options=prefs){
   root.classList.toggle("wallpaper",!!wall);
   $("app").style.background=wall?'linear-gradient(#05092366,#05092366),url("'+bg+'") center/cover':"";
   for (const name of document.querySelectorAll(".who[data-color]")) name.style.color=nameColor(name.dataset.color);
+  if(S.room)syncMini();
 }
 function themes(chat=false) {
   if(!chat)return openSettings("look");
@@ -2462,7 +2463,19 @@ addEventListener("resize",()=>{
  if(pop)positionActions(pop,document.querySelector(".msg.actionTarget")||$("pinned"));
 });
 addEventListener("blur",closeActions);
-$("messages").addEventListener("scroll",closeActions);
+// An async scroll event may arrive after opening the context menu, even
+// when the visible row has stayed in place. Only dismiss on deliberate
+// scrolling or after its target leaves the conversation viewport.
+$("messages").addEventListener("wheel",closeActions,{passive:true});
+$("messages").addEventListener("touchmove",closeActions,{passive:true});
+$("messages").addEventListener("scroll",()=>{
+  const pop=$("actionPop");
+  if(!pop)return;
+  const row=document.querySelector(".msg.actionTarget");
+  if(!row)return;
+  const bounds=row.getBoundingClientRect(),box=$("messages").getBoundingClientRect();
+  if(bounds.bottom<box.top||bounds.top>box.bottom)closeActions();
+});
 function actions(m,event){
  const target=event.currentTarget, row=target.closest(".msg");
  const bounds=(row||target).getBoundingClientRect();
@@ -2927,7 +2940,12 @@ function syncMini(){
   if(miniOpen&&T)invoke("mini_call",{open:false}).catch(()=>{});
   miniOpen=false;return;
  }
- if(miniOpen)miniBus.postMessage({room:titleOf(S.room)+" · "+participants().length,muted:prefs.muted||prefs.deaf,deaf:prefs.deaf});
+ if(miniOpen){
+   const peers=participants();
+   miniBus.postMessage({room:titleOf(S.room),count:peers.length,demo,theme:document.documentElement.dataset.theme,
+     light:document.documentElement.classList.contains("light"),people:peers.map(p=>p.id===S.me.id?"Ты":user(p.id).name).join(", "),
+     muted:!!(prefs.muted||prefs.deaf),deaf:!!prefs.deaf,ptt:prefs.voice.mode==="ptt"?prefs.pttLabel:""});
+ }
 }
 miniBus.onmessage=({data})=>{
  if(!S.room||!miniOpen)return;
