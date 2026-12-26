@@ -132,7 +132,7 @@ function bump(id) {
 }
 
 // ---------- звуки интерфейса ----------
-// Локальные WAV для основных событий. Банк 1.0 остаётся для остальных сигналов.
+// Исходные сигналы Zareg 1.0. Для ошибок используем прежний звук отключения наушников.
 // Идут в тот же «Вывод звука», что и голос.
 const SFX = {
   join:     [[523, 0], [659, .07], [784, .14]],
@@ -185,31 +185,29 @@ async function sfx(kind,preview=false) {
   try {
     const ctx = await sfxContext();
     const level=Math.min(S.room?1:1.5,Math.max(0,prefs.soundVol))*(S.room ? .42 : .86);
-    if(custom?.startsWith("data:audio/") || ["msg","dm","join","leave","error","mute","unmute"].includes(kind)){
-      const path="cues/"+kind+".wav";
-      const file=()=>custom?dataBlob(custom).arrayBuffer():globalThis.zaregWav?.[path]?
-        dataBlob(globalThis.zaregWav[path]).arrayBuffer():fetch(path,{redirect:"error"}).then(response=>response.arrayBuffer());
+    if(custom?.startsWith("data:audio/")){
       let buffer=effectCache.get(kind);
       if(!buffer||buffer.custom!==custom){
-        const decoded=await ctx.decodeAudioData(await file());
+        const decoded=await ctx.decodeAudioData(await dataBlob(custom).arrayBuffer());
         buffer={custom,decoded}; effectCache.set(kind,buffer);
       }
       if(sequence!==effectSequence || !prefs.sounds || prefs.deaf)return;
       const source=ctx.createBufferSource(), gain=ctx.createGain();
       source.buffer=buffer.decoded;
-      gain.gain.value=level*(custom ? .38 : 1);
+      gain.gain.value=level*.38;
       source.connect(gain);gain.connect(ctx.destination);
       activeEffects.add(source);
       source.onended=()=>{activeEffects.delete(source);source.disconnect();gain.disconnect();};
       source.start(0,0,Math.min(5,buffer.decoded.duration));
       return;
     }
-    const vol = 0.075 * level;
+    if(sequence!==effectSequence || !prefs.sounds)return;
+    const vol = .09*Math.min(S.room?1:1.5,Math.max(0,prefs.soundVol))*(S.room ? .42 : 1);
     const bus = ctx.createGain(); bus.gain.value = vol;
     const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 3200;
     bus.connect(lp); lp.connect(ctx.destination);
     const t0 = ctx.currentTime + 0.01;
-    for (const [f, at, len = 0.11, lvl = 1] of SFX[kind] || []) {
+    for (const [f, at, len = 0.11, lvl = 1] of SFX[kind==="error"?"deaf":kind] || []) {
       for (const [mult, type, amp] of [[1, "sine", 1], [2, "triangle", 0.18]]) {
         const o = ctx.createOscillator(), g = ctx.createGain();
         o.type = type; o.frequency.value = f * mult;
@@ -218,6 +216,8 @@ async function sfx(kind,preview=false) {
         g.gain.exponentialRampToValueAtTime(lvl * amp, s + 0.008);
         g.gain.exponentialRampToValueAtTime(0.0001, s + len + 0.12);
         o.connect(g); g.connect(bus);
+        activeEffects.add(o);
+        o.onended=()=>{activeEffects.delete(o);o.disconnect();g.disconnect();};
         o.start(s); o.stop(s + len + 0.15);
       }
     }
@@ -3112,9 +3112,9 @@ function soundControls(){
     el("h3",{},"Звонки"),pref("ringtone","Рингтон входящего вызова и гудки"),ringControl(),
     wrap(btn("▶ Входящий",()=>previewChime(true)),btn("▶ Исходящий",()=>previewChime(false)),
       btn("Остановить",()=>{sample?.();stopEffects();})),
-    note("Входящий сигнал временный. Используется рингтон Zareg 1.0."),
+    note("Входящий вызов и исходящие гудки из Zareg 1.0."),
     el("h3",{},"Сигналы событий"),
-    note("В тестовой версии используются временные звуки Zareg. Можно выбрать свой файл до 150 КБ."),
+    note("Сигналы Zareg 1.0. В звонке они звучат тише. Можно выбрать свой файл до 150 КБ."),
     ...Object.entries(soundNames).map(([k,label])=>{
       const custom=el("span",{class:"grow"},label+(store.get("tone."+k,null)?" · свой":""));
       const play=btn(icon("play"),()=>{sample?.();stopEffects();sfx(k,true);},"icon");

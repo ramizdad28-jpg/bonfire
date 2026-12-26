@@ -1,5 +1,5 @@
 // Build only from this checkout. Do not copy login keys or the Windows profile.
-import { cp, mkdir, readFile, writeFile, readdir, copyFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile, copyFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 const root=fileURLToPath(new URL("../",import.meta.url));
@@ -33,7 +33,7 @@ if(process.argv[2]==="windows"){
   const css=await Promise.all(["app.css","glass.css","workspace.css"].map(read));
   const encode=async(file,mime)=>"data:"+mime+";base64,"+(await readFile(path.join(ui,file))).toString("base64");
   const audio={};
-  for(const name of ["incoming.wav","outgoing.wav",...(await readdir(path.join(ui,"cues"))).map(n=>"cues/"+n)]){
+  for(const name of ["incoming.wav","outgoing.wav"]){
     if(name.endsWith(".wav"))audio[name]=await encode(name,"audio/wav");
   }
   const script="globalThis.zaregWav="+JSON.stringify(audio)+";\n"+code;

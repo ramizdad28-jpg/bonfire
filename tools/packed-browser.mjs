@@ -63,16 +63,25 @@ try{
   await page.screenshot({path:"evidence/packed-offline.png",animations:"disabled"});
   {
     const events=await page.evaluate(async()=>{
-      const starts=[];
+      const starts=[],effects=[];
       const original=AudioBufferSourceNode.prototype.start;
       AudioBufferSourceNode.prototype.start=function(...args){starts.push(this.buffer?.duration);return original.apply(this,args);};
+      const signal=OscillatorNode.prototype.start;
+      OscillatorNode.prototype.start=function(...args){effects.push(this.frequency.value);return signal.apply(this,args);};
       const tap=selector=>document.querySelector(selector).click();
       tap("#settingsBtn");tap('[data-tab="sounds"]');
       const buttons=[...document.querySelectorAll("#sectionBody button")].filter(b=>b.textContent.includes("Входящий")||b.textContent.includes("Исходящий")||b.title?.includes("Прослушать")||b.getAttribute("aria-label")?.startsWith("Прослушать"));
-      for(const b of buttons){b.click();await new Promise(r=>setTimeout(r,200));}
-      return starts;
+      const triggered=[];
+      for(const b of buttons){
+        const before=starts.length+effects.length;
+        b.click();await new Promise(r=>setTimeout(r,220));
+        if(starts.length+effects.length>before)triggered.push(b.getAttribute("aria-label")||b.innerText);
+      }
+      return {triggered,starts,oscillators:effects.length};
     });
-    assert.ok(events.length>=9,JSON.stringify(events));
+    assert.equal(events.starts.length,2,JSON.stringify(events));
+    assert.equal(events.triggered.length,10,JSON.stringify(events));
+    assert.ok(events.oscillators>=16);
     console.log("Offline Web Audio starts",events);
     await page.reload();await page.click("#demo");
     assert.equal(await page.getAttribute("html","data-theme"),"ocean");
