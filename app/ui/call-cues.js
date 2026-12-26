@@ -6,8 +6,9 @@ async function loadCue(ctx, incoming) {
   const name = incoming ? "incoming" : "outgoing";
   const key = name + ":" + ctx.sampleRate;
   if (!decoded.has(key)) {
-    const url = new URL("./" + name + ".wav", import.meta.url);
-    const audio = fetch(url, {redirect:"error"}).then(async response => {
+    const packed = globalThis.zaregWav?.[name+".wav"];
+    const audio = packed ? ctx.decodeAudioData(Uint8Array.from(atob(packed.split(",")[1]),c=>c.charCodeAt(0)).buffer) :
+      fetch(new URL("./"+name+".wav",import.meta.url), {redirect:"error"}).then(async response => {
       if (!response.ok) throw Error("Нет файла рингтона");
       return ctx.decodeAudioData(await response.arrayBuffer());
     });

@@ -1,3 +1,4 @@
+import { designs, themeTokens, contrast, foreground, icon, guide } from "./workspace.js";
 import { Relay } from "./relay.js";
 import { cropAvatar } from "./avatar.js";
 import { playCallCue } from "./call-cues.js";
@@ -5,7 +6,10 @@ import { Voice } from "./voice.js";
 
 // ---------- окружение ----------
 
+const previewOnly = document.documentElement.hasAttribute("data-preview");
+let demo = previewOnly;
 const T = window.__TAURI__;
+for (const node of document.querySelectorAll("[data-icon]")) node.prepend(icon(node.dataset.icon));
 const invoke = (cmd, args) => (T ? T.core.invoke(cmd, args) : Promise.reject(new Error("нет Tauri")));
 const listen = (ev, fn) => (T ? T.event.listen(ev, fn) : Promise.resolve(() => {}));
 const $ = (id) => document.getElementById(id);
@@ -31,16 +35,33 @@ const ICON_VOICE = '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1
 
 // ---------- сохранённое ----------
 
+const storageKey = k => (demo ? "zareg.preview11." : "bonfire.") + k;
 const store = {
-  get(k, d) { try { return JSON.parse(localStorage.getItem("bonfire." + k)) ?? d; } catch { return d; } },
-  set(k, v) { localStorage.setItem("bonfire." + k, JSON.stringify(v)); },
+  get(k,d) { try { return JSON.parse(localStorage.getItem(storageKey(k))) ?? d; } catch { return d; } },
+  set(k,v) { localStorage.setItem(storageKey(k),JSON.stringify(v)); }
 };
 let auth = null;
-const prefs = Object.assign({
-  showGame:true, voice: {}, pttCode: "KeyV", pttVk: 0x56, pttLabel: "V", volumes: {}, channel: null, quality: "detail", status: "",
-  ringtone: true, sounds: true, soundVol: 0.8, pttClick: false, msgSound: true,
-}, store.get("prefs", {}));
-const savePrefs = () => store.set("prefs",demo?{...prefs,channel:null}:prefs);
+function loadPreferences() {
+  const saved = store.get("prefs", {});
+  return Object.assign({
+    showGame:!demo, pttCode:"KeyV", pttVk:0x56, pttLabel:"V", channel:null, quality:"detail", status:"",
+    ringtone:true, sounds:true, soundVol:.8, pttClick:false, msgSound:true
+  }, saved, { voice: saved.voice || {}, volumes: saved.volumes || {} });
+}
+let prefs = loadPreferences();
+function savePrefs() {
+  try {
+    store.set("prefs",prefs);
+    if (S.me?.id && !demo) {
+      const {status,showGame,looking} = prefs;
+      store.set("activity."+S.me.id,{status,showGame,looking});
+    }
+    return true;
+  } catch {
+    toast("Настройки действуют до закрытия. Не удалось сохранить их на этом устройстве.",7500);
+    return false;
+  }
+}
 
 // ---------- состояние ----------
 
@@ -68,8 +89,9 @@ const dmWith = (uid) => "dm:" + [S.me.id, uid].sort().join(":");
 const dmOther = (ch) => ch.split(":").slice(1).find((id) => id !== S.me.id) || S.me.id;
 const initial = (name) => (name || "?").trim().charAt(0).toUpperCase();
 const avatar = (u, extra = "") => {
-  const a = el("span", { class: `avatar ${extra}`, "data-uid": u.id, style: `background:${u.color}` }, initial(u.name));
+  const a = el("span", { class: `avatar ${extra}`, "data-uid": u.id, style: `background:${validColor(u.color,"#6095ac")};color:${foreground(validColor(u.color,"#6095ac"))}` }, initial(u.name));
   if(u.pic)a.replaceChildren(photoView(u.pic,""));
+  else if(demo && u.portrait) a.replaceChildren(portrait(u.portrait));
   if(["orbit","ice","glow"].includes(u.frame))a.classList.add(u.frame);
   if(u.badge)a.append(el("small",{class:"mark"},u.badge));
   if (S.speaking.has(u.id)) a.classList.add("speaking");
@@ -90,7 +112,7 @@ function bump(id) {
 }
 
 // ---------- звуки интерфейса ----------
-// Всё синтезируется на лету (без файлов): мягкие «деревянные» тоны, тише голоса друзей.
+// Локальные WAV для основных событий. Банк 1.0 остаётся для остальных сигналов.
 // Идут в тот же «Вывод звука», что и голос.
 const SFX = {
   join:     [[523, 0], [659, .07], [784, .14]],
@@ -120,22 +142,49 @@ async function sfxContext() {
   if (sfxCtx.state === "suspended") await sfxCtx.resume().catch(() => {});
   return sfxCtx;
 }
-async function sfx(kind) {
-  if (!prefs.sounds) return;
+const activeEffects=new Set(), effectCache=new Map();
+let effectSequence=0;
+function stopEffects(){
+  effectSequence++;
+  for(const node of activeEffects)try{node.stop();}catch{}
+  activeEffects.clear();
+}
+async function sfx(kind,preview=false) {
+  if (!prefs.sounds || prefs.soundVol<=0) {
+    if(preview)toast("Включи звуки и подними громкость для прослушивания.");
+    return;
+  }
+  if(preview && prefs.deaf)return toast("Сначала включи звук кнопкой наушников.");
+  const sequence=effectSequence;
   if (kind === "ptt" && !prefs.pttClick) return;
   if (prefs.deaf && kind !== "deaf" && kind !== "undeaf") return;
   const now = Date.now();
-  if (now - (sfxLast[kind] || 0) < (kind === "msg" || kind === "dm" ? 900 : 120)) return;
+  if (!preview && now-(sfxLast[kind]||0)<(kind==="error"?10000:kind==="msg"||kind==="dm"?900:120))return;
   sfxLast[kind] = now;
   const custom=store.get("tone."+kind,null);
-  if(custom?.startsWith("data:audio/")){
-    const sound=new Audio(custom);sound.volume=prefs.soundVol;
-    if(sound.setSinkId&&prefs.voice.outputId&&prefs.voice.outputId!=="default")await sound.setSinkId(prefs.voice.outputId).catch(()=>{});
-    sound.play().catch(()=>{});setTimeout(()=>sound.pause(),5000);return;
-  }
   try {
     const ctx = await sfxContext();
-    const vol = 0.09 * prefs.soundVol;
+    const level=Math.min(1,Math.max(0,prefs.soundVol))*(S.room ? .42 : .86);
+    if(custom?.startsWith("data:audio/") || ["msg","dm","join","leave","error","mute","unmute"].includes(kind)){
+      const path="cues/"+kind+".wav";
+      const file=()=>custom?dataBlob(custom).arrayBuffer():globalThis.zaregWav?.[path]?
+        dataBlob(globalThis.zaregWav[path]).arrayBuffer():fetch(path,{redirect:"error"}).then(response=>response.arrayBuffer());
+      let buffer=effectCache.get(kind);
+      if(!buffer||buffer.custom!==custom){
+        const decoded=await ctx.decodeAudioData(await file());
+        buffer={custom,decoded}; effectCache.set(kind,buffer);
+      }
+      if(sequence!==effectSequence || !prefs.sounds || prefs.deaf)return;
+      const source=ctx.createBufferSource(), gain=ctx.createGain();
+      source.buffer=buffer.decoded;
+      gain.gain.value=level*(custom ? .38 : 1);
+      source.connect(gain);gain.connect(ctx.destination);
+      activeEffects.add(source);
+      source.onended=()=>{activeEffects.delete(source);source.disconnect();gain.disconnect();};
+      source.start(0,0,Math.min(5,buffer.decoded.duration));
+      return;
+    }
+    const vol = 0.075 * level;
     const bus = ctx.createGain(); bus.gain.value = vol;
     const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 3200;
     bus.connect(lp); lp.connect(ctx.destination);
@@ -152,7 +201,7 @@ async function sfx(kind) {
         o.start(s); o.stop(s + len + 0.15);
       }
     }
-  } catch {}
+  } catch { if(preview)toast("Не удалось воспроизвести сигнал. Проверь устройство или сбрось свой файл."); }
 }
 
 // Schedule a finite phrase in Web Audio so a minimized window needs no timer to repeat it.
@@ -180,7 +229,7 @@ function ringControl(){
   return el("label",{},wrap("Громкость рингтона",value),level);
 }
 function previewChime(incoming=true){
-  if(prefs.deaf)return toast("Сначала включи звук внизу окна.");
+  if(!prefs.sounds || !prefs.soundVol || prefs.deaf)return toast("Включи звуки и проверь громкость.");
   if(ringing)return;
   sample?.();sample=playChime(incoming);
 }
@@ -203,7 +252,7 @@ function ring(room,caller){
   $("ringDismiss").textContent=incoming?"Отклонить":"Отменить";
   $("ringBox").classList.remove("hidden");
   sample?.();
-  if(prefs.ringtone && !prefs.deaf)try{item.stop=playChime(incoming,30);}catch{}
+  if(prefs.sounds!==false && prefs.ringtone && !prefs.deaf)try{item.stop=playChime(incoming,30);}catch{}
   item.timer=setTimeout(()=>{
     if(ringing!==item)return;
     endRing();
@@ -367,7 +416,8 @@ $("setupForm").onsubmit=e=>{
   savePrefs();applyPttKey();
   if(wizardPreview){
     $("setup").classList.add("hidden");$("demo").click();
-    Object.assign(S.me,{name,handle});Object.assign(user(S.me.id),{name,handle});renderAll();firstPhoto();return;
+    Object.assign(S.me,{name,handle});Object.assign(user(S.me.id),{name,handle});renderAll();
+    firstPhoto().then(rememberDemoProfile).catch(()=>toast("Демо-профиль не сохранён"));return;
   }
   send({t:"profile",name,handle});
 };
@@ -376,7 +426,10 @@ async function firstPhoto(){
   if(!file||!S.liquid)return;
   try{
     const uid=S.me.id,pic=await uploadAsset(file);
-    if(S.me?.id===uid)send({t:"card",pic,color:S.me.color||"#77efce"});
+    if(S.me?.id===uid){
+      const {bio,banner,hidden,frame,badge,color}=user(uid);
+      send({t:"card",pic,bio,banner,hidden:!!hidden,frame,badge,color:color||"#77efce"});
+    }
   }catch{toast("Аватар можно добавить позже в профиле");}
 }
 function showSetup(){
@@ -410,22 +463,89 @@ function start() {
 
 const clientId=crypto.randomUUID();
 let fallback=false, failures=0, online=false, voiceRetry=0;
-function netStatus(text){
-  $("serverName").textContent=text;
-  if($("networkStatus"))$("networkStatus").textContent=text;
+function netStatus(text) {
+  $("serverName").textContent=text || (prefs.https ? "Только HTTPS" : "Связь · Авто");
+  if ($("networkStatus")) $("networkStatus").textContent=$("serverName").textContent;
+  $("connection")?.setAttribute?.("data-state", online ? "up" : "down");
 }
-function forceMode(){
-  if(demo)return;
-  prefs.https=!prefs.https;savePrefs();fallback=false;failures=0;
-  closeModal();
+function recovery(title,detail="",kind="network") {
+  const panel=$("recovery");
+  panel.classList.toggle("hidden",!title);
+  panel.dataset.type=kind;
+  $("recoveryTitle").textContent=title || "";
+  $("recoveryDetail").textContent=detail;
+  $("retry").classList.toggle("hidden",kind==="waiting");
+  $("switchRoute").classList.toggle("hidden",kind==="mic" || kind==="waiting" || demo);
+  $("abandon").classList.toggle("hidden",!(S.rejoin||S.retryRoom));
+  $("abandon").textContent=S.rejoin?"Не возвращаться":"Скрыть";
+}
+function reconnectNow() {
+  if (demo || !auth) return;
   clearTimeout(wsTimer);
-  if(ws && ws.readyState<2){ws.manual=true;ws.close();}
-  else connect();
+  const old=ws;
+  if (old && old.readyState < 2) {
+    old.manual=true;
+    old.onclose({code:1000});
+    old.close();
+  }
+  clearTimeout(wsTimer);
+  connect();
 }
-function networkControls(){
-  return [el("h2",{},"Связь"),el("div",{id:"networkStatus",class:"small"},$("serverName").textContent),
-    el("div",{class:"muted tiny"},voice?.pc ? "Звонок · "+(voice.route||voice.pc.connectionState)+(voice.turnReady?" · TURN доступен":" · без TURN") : "Сейчас без звонка"),
-    el("button",{class:"pill",onclick:forceMode},prefs.https?"Вернуть автовыбор сети":"Всегда использовать HTTPS")];
+function forceMode(https) {
+  if (demo) return;
+  if (S.room && !confirm("Связь прервётся на время переключения. Вернуться в этот звонок автоматически?")) return;
+  prefs.https=https; savePrefs(); fallback=false; failures=0;
+  closeModal();
+  netStatus(https?"Только HTTPS":"Связь · Авто");
+  if (auth) reconnectNow();
+}
+function networkControls() {
+  const mode=el("div",{id:"networkStatus",class:"routeLabel"},$("serverName").textContent);
+  const media=voice?.pc ? "Медиа · WebRTC · "+(voice.route||voice.pc.connectionState) : "Активного сетевого звонка нет";
+  return [
+    el("h3",{},"Канал связи"), mode,
+    note(demo?"В демо нет сетевого подключения. В клиенте доступен выбор между автоматическим режимом и HTTPS.":media),
+    demo ? null : wrap(...[false,true].map(https=>{
+      const chosen=!!prefs.https===https;
+      const b=btn(https?"Только HTTPS":"Авто",()=>forceMode(https),chosen?"pill on":"pill");
+      b.setAttribute("aria-pressed",String(chosen));
+      return b;
+    })),
+    note("Авто начинает с WebSocket. При сбое клиент пробует HTTPS на том же сервере. Переключение прервёт соединение и заново подключит звонок."),
+    wrap(btn("Офлайн-справка",()=>openSettings("help")), demo?btn("Показать обрыв связи",simulateLoss):auth?btn("Проверить сеть",diagnose):null)
+  ];
+}
+function showNetwork() {
+  if (S.me?.handle) return openSettings("voice");
+  sheet("Подключение",...networkControls(),auth&&!demo?btn("Локальная история",openLibrary):null);
+}
+function simulateLoss(){
+  if(!demo)return;
+  closeModal();
+  S.rejoin=S.room;
+  if(voice)leaveRoom(true);
+  online=false;
+  netStatus("Демо · связь прервана");
+  recovery("Потеряна связь · пример",S.rejoin?"Возврат в «"+titleOf(S.rejoin)+"» при повторе.":"Данные в демо остаются на устройстве.");
+}
+function retryConnection() {
+  const target=S.retryRoom || S.rejoin;
+  S.retryRoom=null;
+  if(demo){
+    S.rejoin=null;online=true;netStatus("Демо · без сети");recovery();
+    if(target)previewCall(target);
+    return;
+  }
+  if(!online) { reconnectNow(); return; }
+  recovery();
+  if(target && permitted(target)) {
+    if(voice)leaveRoom(true);
+    joinRoom(target,true);
+  }
+}
+function connectStatus(){
+  if (S.rejoin) return "Возвращаемся в «"+(titleOf(S.rejoin)||"звонок")+"». Микрофон сейчас не передаёт звук.";
+  return "Чаты и звонки временно недоступны. Черновики остаются здесь.";
 }
 function connect() {
   clearTimeout(wsTimer);
@@ -433,7 +553,8 @@ function connect() {
   online=false;
   const relay=prefs.https||fallback;
   const mode=relay?"HTTPS":"WebSocket";
-  netStatus("Подключаюсь · "+mode);
+  netStatus("Подключение · "+mode);
+  if (!S.me && !S.rejoin) recovery("Подключение…", "Ждём ответ сервера по "+mode, "waiting");
   const socket=ws=relay?new Relay(invoke,clientId):new WebSocket(auth.server.replace(/^http/, "ws") + "/api/ws");
   let watchdog;
   function timeout(){
@@ -450,6 +571,7 @@ function connect() {
     if(m.t==="ready"){
       online=true;failures=0;
       netStatus("На связи · "+mode);
+      recovery();
     }
     if(online){if(relay)clearTimeout(watchdog);else arm(35000);}
     onMessage(m);
@@ -461,21 +583,27 @@ function connect() {
       if(!relay){fallback=true;failures=0;}
       else if(++failures>=2){fallback=false;failures=0;}
     }
-    netStatus("Восстанавливаю связь · "+(prefs.https||fallback?"HTTPS":"WebSocket"));
+    netStatus("Нет связи · "+(prefs.https||fallback?"HTTPS":"WebSocket"));
     endRing();stopWatching();
     for (const [, w] of rpcWait) w.reject(new Error("связь пропала"));
     rpcWait.clear();
+    const wasRoom = S.room || S.joinTarget;
+    S.joining=false; S.joinTarget=null; S.speaking.clear(); S.retryRoom=null;
+    S.joinGeneration=(S.joinGeneration||0)+1;
+    profilePending?.reject(Error("Нет связи. Проверь профиль после подключения."));
     if (e.code === 4003) {
+      recovery();
       if (voice) { voice.leave(); voice = null; }
       S.room = null;musicLevel();callUI();clearMedia();seenBy.clear();
       closePop(); closeModal(); toggleFriends(false); S.me=null; S.users.clear(); S.channels=[]; S.text=null; S.rejoin=null; S.msgs.clear(); $("messages").replaceChildren(); $("msgInput").value="";
       store.set("auth", null);store.set("archiveUid",null);wipeArchive();auth = null;
       netStatus("");return showLogin("Этот ключ не работает. Проверь его или попроси новый.");
     }
-    const wasRoom = S.room;
     if (voice) { voice.leave(); voice = null; }
     S.room = null;musicLevel();callUI();
     S.rejoin = wasRoom || S.rejoin;
+    recovery("Восстанавливаем связь",connectStatus());
+    if(!socket.manual)sfx("error");
     if(S.me)renderAll();
     wsTimer = setTimeout(connect, wsBackoff);
     wsBackoff = Math.min(wsBackoff * 2, 15000);
@@ -486,6 +614,7 @@ setInterval(() => { if (online && ws?.readyState === 1 && !(ws instanceof Relay)
 const send = (m) => { if(demo)return simulate(m); if (online && ws?.readyState === 1) ws.send(JSON.stringify(m)); };
 
 function rtc(op, body) {
+  if(!online || !ws || ws.readyState!==1)return Promise.reject(Error("Нет связи с сервером"));
   return new Promise((resolve, reject) => {
     const id = ++rpcId;
     rpcWait.set(id, { resolve, reject });
@@ -498,16 +627,26 @@ function onMessage(m) {
   switch (m.t) {
     case "ready": {
       wsBackoff = 1000;
-      if(!demo&&m.me?.id)store.set("archiveUid",m.me.id);
+      if (!demo && m.me?.id) {
+        const previous=store.get("archiveUid",null);
+        const saved=store.get("activity."+m.me.id,null);
+        if (saved) Object.assign(prefs,saved);
+        else if ((previous && previous!==m.me.id) || store.get("lastAccount",m.me.id)!==m.me.id) {
+          Object.assign(prefs,{status:"",looking:false,showGame:false,channel:null});
+        }
+        try { store.set("archiveUid",m.me.id); store.set("lastAccount",m.me.id); }
+        catch { toast("Не удалось запомнить профиль на устройстве"); }
+      }
       if(!prefs.voice.mode)prefs.voice.mode=m.me?.handle&&!demo?"ptt":"vad";applyPttKey();
       S.liquid=!!m.liquid; S.me = m.me; S.realtime = m.realtime;
       S.users = new Map(m.users.map((u) => [u.id, u]));
       S.privateChats=m.privateChats===true; S.channels=m.groups||[]; S.presence=m.presence; S.more.clear(); S.typing.clear(); S.unread.clear();
       S.dms = new Map((m.dms || []).map((d) => [d.channel, d.ts]));
       S.text = permitted(prefs.channel) ? prefs.channel : null;appearance();
-      S.msgs.clear();
+      S.msgs.clear(); recentEvents.clear(); clearHistoryRequests();
+      compose=null; $("composeHint").classList.add("hidden");
       $("msgInput").value=local().drafts?.[S.text]||"";
-      if(S.text) send({ t:"history",channel:S.text });
+      if(S.text) requestHistory(S.text);
       if(!S.privateChats) $("serverName").textContent="· Пока работает только личка";
       lastGame=null;updateGame();
       if (!S.me.handle) { showSetup(); break; }
@@ -517,6 +656,11 @@ function onMessage(m) {
       break;
     }
     case "profile":
+      if (profilePending?.kind==="profile") {
+        if (m.ok) { S.me=m.me; profilePending.resolve(); }
+        else profilePending.reject(Error(m.error || "Проверь имя и ник"));
+        break;
+      }
       if (!m.ok) { $("setupError").textContent = m.error; toast(m.error); break; }
       if (!S.me.handle) { S.me = m.me; $("setup").classList.add("hidden"); $("main").classList.remove("hidden"); sfx("join"); renderAll(); firstPhoto();updateGame(); }
       else { S.me = m.me; toast("Готово!"); renderMe(); }
@@ -528,6 +672,7 @@ function onMessage(m) {
     case "users": {
       const was = S.users;
       S.users = new Map(m.users.map((u) => [u.id, u]));
+      verifyCard();
       for (const u of S.users.values()) if (u.rel === "friend" && was.get(u.id)?.rel === "out") { sfx("peerIn"); toast(`${u.name} теперь у тебя в друзьях`); }
       clearMedia();reconcile(); if (S.me?.handle) renderAll();
       break;
@@ -559,6 +704,7 @@ function onMessage(m) {
     case "history": {
       receipts(m.channel,m.seen||[]);
       if(!permitted(m.channel))break;
+      endHistory(m.channel);
       const cur = S.msgs.get(m.channel) || [];
       const ids = new Set(cur.map((x) => x.id));
       S.msgs.set(m.channel, [...m.messages.filter((x) => !ids.has(x.id)), ...cur].sort((a, b) => a.id - b.id));
@@ -569,6 +715,10 @@ function onMessage(m) {
     case "msg": {
       const msg = m.message;
       if(!permitted(msg.channel))break;
+      const eventId=msg.channel+"/"+msg.id;
+      if(recentEvents.has(eventId) || S.msgs.get(msg.channel)?.some(row=>row.id===msg.id)) break;
+      recentEvents.add(eventId);
+      if(recentEvents.size>1500) recentEvents.delete(recentEvents.values().next().value);
       if(group(msg.channel)) group(msg.channel).ts=msg.ts;
       if (S.msgs.has(msg.channel)) S.msgs.get(msg.channel).push(msg);
       else if(S.text===msg.channel) S.msgs.set(msg.channel,[msg]);
@@ -577,12 +727,12 @@ function onMessage(m) {
       if (isDm(msg.channel)) S.dms.set(msg.channel, msg.ts);
       S.typing.delete(msg.user_id);
       if (msg.channel === S.text) renderMessages("auto");
-      else { S.unread.set(msg.channel, (S.unread.get(msg.channel) || 0) + 1); renderChannels(); }
+      else if(msg.user_id!==S.me.id) S.unread.set(msg.channel,(S.unread.get(msg.channel)||0)+1);
       if (!quiet(msg.channel)&& msg.user_id !== S.me.id && (document.hidden || msg.channel !== S.text)) {
         desk(user(msg.user_id).name+" · новое сообщение",msg.channel);
         toast(`${isDm(msg.channel) ? "Лично от " : ""}${user(msg.user_id).name}: ${msg.text || "картинка"}`);
       }
-      if (isDm(msg.channel)) renderChannels();
+      renderChannels();
       break;
     }
     case "msg_deleted":
@@ -601,7 +751,7 @@ function onMessage(m) {
       m.error ? w.reject(new Error(m.error)) : w.resolve(m.body);
       break;
     }
-    case "error": toast(m.error, 6000); break;
+    case "error": sfx("error"); toast(m.error, 6000); break;
   }
 }
 
@@ -642,10 +792,12 @@ function syncPulls() {
 
 function announce() {
   send({ t: "voice", room: S.room, session: voice?.session, tracks: voice ? voice.myTracks() : [],
-    muted: !!voice?.muted, deaf: !!voice?.deaf, screen: !!voice?.screen });
+    muted: !!(voice?.muted || voice?.deaf), deaf: !!voice?.deaf, screen: !!voice?.screen });
 }
 
 async function joinRoom(roomId,rejoining=false,relayOnly=false) {
+  if (!online) return recovery("Нет связи",connectStatus());
+  ++captureGeneration;
   if(demo)return previewCall(roomId);
   if(recording)return toast("Сначала заверши запись");
   circleStop?.();finishFirst();
@@ -654,12 +806,16 @@ async function joinRoom(roomId,rejoining=false,relayOnly=false) {
   endRing();
   const outgoing=!rejoining && !roomMembers(roomId).length;
   if (S.room) leaveRoom(true);
+  recovery();
+  S.retryRoom=null;
+  const generation=S.joinGeneration=(S.joinGeneration||0)+1;
   S.joining = true; S.joinTarget=roomId;
   renderChannels();
   try {
     voice = new Voice({
-      rtc, me: S.me.id,
-      onRemote: onRemote,
+      rtc: (op,body) => voice===pendingVoice ? rtc(op,body) : Promise.reject(Error("Звонок завершён")),
+      me: S.me.id,
+      onRemote: ev => { if (voice===pendingVoice) onRemote(ev); },
       onSpeaking: (uid, on) => {
         on ? S.speaking.add(uid) : S.speaking.delete(uid);
         document.querySelectorAll(`.avatar[data-uid="${uid}"]`).forEach((a) => a.classList.toggle("speaking", on));
@@ -668,7 +824,10 @@ async function joinRoom(roomId,rejoining=false,relayOnly=false) {
       onConn: (st) => {
         if(voice!==pendingVoice)return;
         setVoiceState(st);
+        if (st==="connected" && $("recovery").dataset.type==="media") {recovery();S.retryRoom=null;}
         if(st==="failed"||st==="disconnected"){
+          S.retryRoom=roomId;
+          recovery("Прервалась передача голоса","Звонок «"+titleOf(roomId)+"». Проверь сеть или подключись заново.","media");
           setTimeout(()=>{
             if(voice!==pendingVoice || !online || S.room!==roomId || S.joining ||
                !["failed","disconnected"].includes(voice.pc?.connectionState) || Date.now()-voiceRetry<60000)return;
@@ -684,9 +843,24 @@ async function joinRoom(roomId,rejoining=false,relayOnly=false) {
     for (const [uid, v] of Object.entries(prefs.volumes)) voice.volumes.set(uid, v);
     voice.muted = !!prefs.muted;
     voice.deaf = !!prefs.deaf;
-    voice.onScreenEnded = () => { sfx("shareOff"); announce(); renderVoiceBar(); };
+    voice.onDeviceLost = restored => {
+      if(voice!==pendingVoice)return;
+      if(restored)toast("Микрофон отключён. Сейчас используется системный вход.");
+      else {
+        voice.setMuted(true); prefs.muted=true; savePrefs(); announce(); renderMe();
+        S.retryRoom=roomId;
+        recovery("Микрофон отключён","Проверь устройство в настройках и повтори вход.","mic");
+      }
+    };
+    voice.onScreenEnded = () => { if(voice===pendingVoice){sfx("shareOff"); announce(); renderVoiceBar();} };
     const pendingVoice=voice; try { await pendingVoice.join(relayOnly); } catch(e) { pendingVoice.leave(); throw e; }
-    if(pendingVoice!==voice || !permitted(roomId)){pendingVoice.leave();return;}
+    if(pendingVoice!==voice || !permitted(roomId)){
+      pendingVoice.leave();
+      if(voice===pendingVoice)voice=null;
+      return;
+    }
+    if(prefs.voice.inputId && prefs.voice.inputId!==voice.settings.inputId)toast("Сохранённый микрофон недоступен. Выбран системный вход.");
+    setVoiceState(voice.pc?.connectionState||"connecting");
     musicLevel();callSince=Date.now();logCall(roomId,"Подключение");
     S.room = roomId;
     announce();
@@ -696,19 +870,29 @@ async function joinRoom(roomId,rejoining=false,relayOnly=false) {
     S.fresh.set(S.me.id, Date.now());
     syncPulls();
   } catch (e) {
-    toast("Не получилось зайти в звонок. " + e.message, 8000);
+    if (generation!==S.joinGeneration) return;
+    S.retryRoom=roomId;
+    const mic=["NotAllowedError","NotFoundError","NotReadableError","OverconstrainedError"].includes(e.name);
+    recovery(mic?"Нет доступа к микрофону":"Не получилось войти в звонок",
+      mic?"Проверь устройство и разрешения в разделе «Микрофон и связь».":e.message,mic?"mic":"media");
+    sfx("error");
     if (voice) voice.leave();
     voice = null;
     S.room = null;musicLevel();callUI();
   } finally {
-    S.joining = false; S.joinTarget=null;
-    renderAll();
+    if(generation===S.joinGeneration) {
+      S.joining = false; S.joinTarget=null;
+      renderAll();
+    }
   }
 }
 
 function leaveRoom(silent) {
+  ++captureGeneration;
+  S.joinGeneration=(S.joinGeneration||0)+1; S.joinTarget=null; S.joining=false; S.retryRoom=null;
+  if(online)recovery();
   endRing();
-  if (!voice) return;
+  if (!voice) {renderChannels();return;}
   stopWatching();
   voice.leave();
   voice = null;
@@ -729,11 +913,16 @@ function setVoiceState(st) {
 setInterval(async () => {
   if (!voice || voice.pc?.connectionState !== "connected") return;
   const ms = await voice.ping();
-  if (ms != null) $("voiceState").textContent = `${Math.floor((Date.now()-callSince)/60000)}:${String(Math.floor((Date.now()-callSince)/1000)%60).padStart(2,"0")} · ${ms} мс`;
+  if (ms != null && voice?.pc?.connectionState==="connected") $("voiceState").textContent = `${Math.floor((Date.now()-callSince)/60000)}:${String(Math.floor((Date.now()-callSince)/1000)%60).padStart(2,"0")} · ${ms} мс`;
 }, 3000);
 
 let watchTimer;
 function onRemote(ev) {
+  if(ev.role==="mic" && ev.type==="unavailable" && S.room){
+    S.retryRoom=S.room;
+    recovery("Не слышно участника",user(ev.userId).name+" · переподключись к звонку.","media");
+    return;
+  }
   if(ev.role==="camera"){
     if(ev.type==="added")cams.set(ev.userId,ev.stream);else cams.delete(ev.userId);
     videoPanel();return;
@@ -793,6 +982,7 @@ $("stageFull").onclick = () => $("stageVideo").requestFullscreen?.();
 $("leaveBtn").onclick = () => leaveRoom();
 $("shareBtn").onclick = async () => {
   if (!voice) return;
+  const owner=voice;
   $("shareBtn").disabled=true;
   try {
     if (voice.screen) { await voice.stopScreen(); sfx("shareOff"); }
@@ -801,20 +991,24 @@ $("shareBtn").onclick = async () => {
     if (e.name !== "NotAllowedError") toast("Экран: " + e.message, 6000);
   }
   $("shareBtn").disabled=false;
+  if(voice!==owner)return;
   announce();
   renderVoiceBar();
 };
 
 $("micBtn").onclick = () => {
-  prefs.muted = !prefs.muted; savePrefs();
+  if (prefs.deaf) return toast("Сначала включи звук кнопкой наушников. Пока он выключен, микрофон тоже отключён.");
+  prefs.muted = !prefs.muted;
   voice?.setMuted(prefs.muted);
+  savePrefs();
   sfx(prefs.muted ? "mute" : "unmute"); bump("micBtn");
   announce(); renderMe(); renderChannels();
 };
 $("deafBtn").onclick = () => {
-  prefs.deaf = !prefs.deaf; savePrefs();
-  if(prefs.deaf){ringing?.stop?.();sample?.();}
+  prefs.deaf = !prefs.deaf;
+  if(prefs.deaf){ringing?.stop?.();sample?.();stopEffects();}
   voice?.setDeaf(prefs.deaf);
+  savePrefs();
   sfx(prefs.deaf ? "deaf" : "undeaf"); bump("deafBtn");
   announce(); renderMe(); renderChannels();
 };
@@ -856,6 +1050,8 @@ function reconcile() {
 }
 function toggleFriends(show) {
   $("friends").classList.toggle("hidden",!show);
+  $("friendsBtn").classList.toggle("current",show);
+  $("chatsBtn").classList.toggle("current",!show);
   if(show) $("addFriendInput").focus();
 }
 $("friendsBtn").onclick=()=>toggleFriends($("friends").classList.contains("hidden"));
@@ -899,68 +1095,164 @@ $("call").onclick=()=>{
   if(S.room && !confirm("Перейти в другой звонок? Из этого ты выйдешь."))return;
   joinRoom(S.text);
 };
+const recentEvents=new Set(), histories=new Map();
+function endHistory(id){
+  clearTimeout(histories.get(id)?.timer);
+  histories.delete(id);
+}
+function clearHistoryRequests(){
+  for(const id of histories.keys()) endHistory(id);
+}
+function requestHistory(id){
+  if (!permitted(id) || histories.get(id)?.pending) return;
+  if (!online) { histories.set(id,{pending:false}); return; }
+  const timer=setTimeout(()=>{
+    histories.set(id,{pending:false});
+    if (S.text===id) renderMessages("keep");
+  },12000);
+  histories.set(id,{pending:true,timer});
+  send({t:"history",channel:id});
+}
+function groupImage(g) {
+  const box=el("span",{class:"groupPic"});
+  if (g.pic) box.append(photoView(g.pic,""));
+  else if (demo && g.id==="g:"+"A".repeat(20)) box.append(portrait("moon"));
+  else if (demo && g.id==="g:"+"B".repeat(20)) box.append(portrait("hills"));
+  else box.append(initial(g.name));
+  return box;
+}
+function participants(){
+  if(!S.room)return [];
+  const all=roomMembers(S.room).filter(p=>p.id!==S.me.id);
+  if(demo) {
+    const ids=isDm(S.room)?[dmOther(S.room)]:(group(S.room)?.members||[]).filter(id=>id!==S.me.id).slice(0,2);
+    all.push(...ids.map((id,i)=>({id,muted:i===1,example:true})));
+  }
+  return [{id:S.me.id,muted:prefs.muted,deaf:prefs.deaf,screen:voice?.screen},...all];
+}
 function renderChannels(){
   const gl=$("groupList"),dl=$("dmList");
   gl.replaceChildren();dl.replaceChildren();
-  const row=(id,label,pic)=>{
+  const match=$("filter").value.trim().toLocaleLowerCase();
+  const row=(id,label,pic,sub)=>{
     const n=S.unread.get(id), live=roomMembers(id).length;
-    return el("button",{class:"chan"+(S.text===id?" active":""),onclick:()=>openText(id)},pic,
-      el("span",{class:"grow clip"},(opt("pins",id)?"★ ":"")+label),live?el("span",{class:"ok"},svg(ICON_VOICE)," "+live):null,
-      n?el("span",{class:"badge"},n):null);
+    const latest=S.msgs.get(id)?.filter(m=>!opt("hidden",m.id)).at(-1);
+    const preview=latest?((latest.user_id===S.me.id?"Ты: ":"")+iconText(latest)):sub;
+    return el("button",{
+      class:"chan"+(S.text===id?" active":""),title:label+" · "+sub,
+      "aria-current":S.text===id?"true":null, onclick:()=>openText(id)
+    },pic,el("span",{class:"rowWords"},
+      el("strong",{class:"clip"},opt("pins",id)?icon("star"):null,label),
+      el("small",{class:"clip"},preview)),
+      el("span",{class:"rowTail"},n?el("span",{class:"badge"},n>99?"99+":n):null,
+        live?el("span",{class:"ok"},svg(ICON_VOICE)," "+live):latest?el("time",{},fmtTime(latest.ts)):null));
   };
-  for(const g of [...S.channels].filter(g=>!opt("archive",g.id)).sort((a,b)=>Number(!!opt("pins",b.id))-Number(!!opt("pins",a.id))||b.ts-a.ts))
-    gl.append(row(g.id,g.name,el("span",{class:"groupPic"},g.pic?photoView(g.pic,""):initial(g.name))));
+  const inOrder=(x,y)=>Number(!!opt("pins",y))-Number(!!opt("pins",x));
+  for (const g of [...S.channels].filter(g=>!opt("archive",g.id) && g.name.toLocaleLowerCase().includes(match))
+    .sort((a,b)=>inOrder(a.id,b.id)||b.ts-a.ts))
+    gl.append(row(g.id,g.name,groupImage(g),"Участники · "+g.members.length));
   $("groupTitle").classList.toggle("hidden",!gl.childNodes.length);
-  for(const u of friends().filter(u=>!opt("archive",dmWith(u.id))).sort((a,b)=>Number(!!opt("pins",dmWith(b.id)))-Number(!!opt("pins",dmWith(a.id)))||(S.dms.get(dmWith(b.id))||0)-(S.dms.get(dmWith(a.id))||0))){
+  for(const u of friends().filter(u=>!opt("archive",dmWith(u.id)) && (u.name+" @"+u.handle).toLocaleLowerCase().includes(match))
+    .sort((a,b)=>inOrder(dmWith(a.id),dmWith(b.id))||(S.dms.get(dmWith(b.id))||0)-(S.dms.get(dmWith(a.id))||0))){
     const av=avatar(u);if(S.presence[u.id])av.append(el("span",{class:"online"}));
-    dl.append(row(dmWith(u.id),u.name,av));
+    dl.append(row(dmWith(u.id),u.name,av,"@"+u.handle));
   }
   $("dmTitle").classList.toggle("hidden",!dl.childNodes.length);
+  const empty=$("emptyList");
+  empty.classList.toggle("hidden",!!(dl.childElementCount+gl.childElementCount));
+  empty.replaceChildren(note(!S.me?"Подключаем чаты…":match?"Ничего не найдено":"Здесь появятся твои чаты."),
+    !S.me?null:match?btn("Сбросить поиск",()=>{$("filter").value="";renderChannels();}):btn("Найти друзей",()=>toggleFriends(true)));
   const pending=[...S.users.values()].filter(u=>u.rel==="in"&&!u.gone).length;
   $("pending").textContent=String(pending);$("pending").classList.toggle("hidden",!pending);
   const g=group(S.text), members=S.text ? roomMembers(S.text) : [];
   $("roomMenu").classList.toggle("hidden",!S.text);
   $("details").classList.toggle("hidden",!g);
-  $("details").textContent=g?"Участники · "+g.members.length:"";
-  const call=$("call");
-  call.classList.toggle("hidden",!S.text || !S.privateChats);
+  $("details").title=g?"Участники группы · "+g.members.length:"Участники группы";
+  const call=$("call"), here=S.room && S.room===S.text;
+  call.classList.toggle("hidden",!S.text || !S.privateChats || !!here);
   call.disabled=S.joining;
-  call.textContent=S.joining?"Подключение…":S.text && S.room===S.text?"Выйти из звонка":members.length?"Зайти в звонок":"Позвонить";
-  if(demo&&S.room!==S.text)call.textContent="Тест звонка";
-  call.classList.toggle("danger",!!S.room && S.room===S.text);
+  call.replaceChildren(icon("phone"),S.joining?"Подключение…":demo?"Тест звонка":members.length?"Присоединиться":"Позвонить");
+  const inCall=!!S.room;
+  const peers=inCall?participants():members;
+  const title=inCall?titleOf(S.room):S.joining?titleOf(S.joinTarget):titleOf(S.text);
+  $("callPanel").classList.toggle("hidden",!S.joining&&!inCall&&!peers.length);
+  $("callLocation").textContent=(S.joining?"Подключение · ":"Звонок · ")+(title||"")+"  ·  "+peers.length;
+  $("callLocation").title=title||"";
+  $("callLocation").onclick=()=>openText(S.room||S.joinTarget||S.text);
+  $("callHint").textContent=demo?"Демо · без передачи звука":inCall?(here?"Ты в звонке":"Другой чат · вернуться"):"";
+  $("foldCall").classList.toggle("hidden",!peers.length);
   const bar=$("live");
-  bar.classList.toggle("hidden",!members.length || !S.privateChats);
-  bar.replaceChildren(...members.map(p=>{
+  bar.classList.toggle("hidden",!peers.length);
+  bar.replaceChildren(...peers.map(p=>{
     const mine=p.id===S.me.id, watching=S.watching===p.id;
-    return el("div",{class:"livePeer"},
-      el("button",{class:"pill member",onclick:e=>friendPop(p.id,e)},avatar(user(p.id)),
-        el("span",{class:"clip"},user(p.id).name),p.muted?" · микрофон выкл.":""),
+    const who=user(p.id), label=mine?"Ты":who.name;
+    const state=p.deaf?"Звук и микрофон выкл.":p.muted?"Микрофон выкл.":p.example?"Участник демо":mine&&prefs.voice.mode==="ptt"?"Клавиша "+prefs.pttLabel:"Микрофон вкл.";
+    return el("div",{class:"livePeer"+(p.muted||p.deaf?" silent":"")},
+      el("button",{class:"member",title:who.name+" · "+state,onclick:e=>friendPop(p.id,e)},avatar(who),
+        el("span",{class:"rowWords"},el("strong",{class:"clip"},label),
+          el("small",{},icon(p.deaf||p.muted?"muted":"mic"),state))),
       p.screen&&!mine?el("button",{class:"watchScreen",disabled:S.joining,
-        title:user(p.id).name+" показывает экран",onclick:()=>watch(p.id)},
-        svg('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4M8 21h8"/>'),
-        watching?"Закрыть экран":"Смотреть экран"):null);
+        title:who.name+" показывает экран",onclick:()=>watch(p.id)},
+        icon("screen"),watching?"Закрыть экран":"Смотреть экран"):null);
   }));
   renderVoiceBar();
 }
-
+$("filter").oninput=renderChannels;
+$("backToChat").onclick=$("showRooms").onclick=()=>$("main").classList.toggle("showRooms");
+$("chatsBtn").onclick=()=>{toggleFriends(false);$("filter").focus();};
+$("self").onclick=()=>openSettings("profile");
+$("returnCall").onclick=()=>{if(S.room)openText(S.room);};
+$("foldCall").onclick=()=>{
+  const folded=$("callPanel").classList.toggle("folded");
+  $("foldCall").title=folded?"Показать участников":"Свернуть участников";
+  $("foldCall").setAttribute("aria-label",$("foldCall").title);
+  $("foldCall").setAttribute("aria-expanded",String(!folded));
+};
+$("callMic").onclick=()=>$(prefs.deaf?"deafBtn":"micBtn").click();
+$("connection").onclick=showNetwork;
+$("switchRoute").onclick=showNetwork;
+$("retry").onclick=retryConnection;
+$("abandon").onclick=()=>{
+  S.rejoin=null; S.retryRoom=null;
+  if(online)recovery();else recovery("Восстанавливаем связь",connectStatus());
+};
+for(const id of ["helpTop","helpSetup","helpLogin","helpError"])$(id).onclick=()=>openSettings("help");
+window.addEventListener("online",()=>{if(!demo && !online && auth)reconnectNow();});
+window.addEventListener("offline",()=>{
+  if (!demo && auth && ws) {
+    const sock=ws;
+    sock.onclose({code:1006});sock.close();
+  }
+});
 function renderVoiceBar() {
   callUI();
   $("voiceStatus").classList.toggle("hidden", !S.room);
   if (!S.room) return;
   $("voiceRoomName").textContent = titleOf(S.room) || "";
-  $("shareBtn").textContent = voice?.screen ? "Остановить показ" : "Показать экран";
+  $("returnCall").classList.toggle("hidden",S.room===S.text);
+  $("shareBtn").replaceChildren(icon("screen"),voice?.screen?"Остановить показ":"Показать экран");
   $("shareBtn").classList.toggle("on", !!voice?.screen);
+  $("callMic").replaceChildren(icon(prefs.muted||prefs.deaf?"muted":"mic"),
+    prefs.deaf?"Включить звук":prefs.muted?"Включить микрофон":"Выключить микрофон");
+  $("callMic").classList.toggle("off",!!(prefs.muted||prefs.deaf));
+  $("callMic").setAttribute("aria-pressed",String(!(prefs.deaf||prefs.muted)));
 }
-
 function renderMe() {
   if (!S.me) return;
   const me = user(S.me.id);
   $("meAvatar").replaceWith(Object.assign(avatar(me, "big"), { id: "meAvatar" }));
   $("meName").textContent = me.name;
   const mode = prefs.voice.mode || "vad";
-  $("meHint").textContent = prefs.deaf ? "звук выключен" : prefs.muted ? "микрофон выключен" :
+  $("meHint").textContent = prefs.deaf ? "Звук и микрофон выкл." : prefs.muted ? "микрофон выключен" :
     mode === "ptt" ? `Говорить: ${prefs.pttLabel}` : "Микрофон по голосу";
-  $("micBtn").classList.toggle("off", !!prefs.muted);
+  const muted=!!(prefs.muted||prefs.deaf);
+  $("micBtn").replaceChildren(icon(muted?"muted":"mic"));
+  $("micBtn").classList.toggle("off", muted);
+  $("micBtn").title=prefs.deaf?"Сначала включи звук":muted?"Включить микрофон":"Выключить микрофон";
+  $("deafBtn").title=prefs.deaf?"Включить звук":"Выключить звук и микрофон";
+  for(const [id,pressed] of [["micBtn",!muted],["deafBtn",!prefs.deaf]]){
+    $(id).setAttribute("aria-label",$(id).title);$(id).setAttribute("aria-pressed",String(pressed));
+  }
   $("deafBtn").classList.toggle("off", !!prefs.deaf);
 }
 
@@ -1017,8 +1309,11 @@ function renderMessages(scroll) {
   const box = $("messages");
   const dm = isDm(S.text) && S.me;
   const ch = dm ? { name: user(dmOther(S.text)).name } : S.channels.find((c) => c.id === S.text);
-  $("chanHash").textContent = dm ? "@" : ch ? "◉" : "";
-  $("chanName").textContent=ch?.name || "";
+  const peer=dm?user(dmOther(S.text)):null;
+  $("chanHash").replaceChildren(...(ch?[dm?avatar(peer):groupImage(ch)]:[]));
+  $("chanName").textContent=ch?.name || "Чаты";
+  $("chanName").title=ch?.name||"";
+  $("chanSubtitle").textContent=dm?"@"+peer.handle+" · "+(S.presence[peer.id]?"в сети":"не в сети"):ch?"Группа · участников "+ch.members.length:"";
   $("composer").classList.toggle("hidden",!ch);
   $("msgInput").placeholder=dm?"Напиши что-нибудь…":"Напиши ребятам…";
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
@@ -1033,7 +1328,13 @@ function renderMessages(scroll) {
   $("pinned").replaceChildren();
   if(pin)$("pinned").append(btn("📌 "+iconText(pin).slice(0,55),e=>actions(pin,e)));
   markRead();
-  if(!ch || !list.length) {
+  const request=histories.get(S.text);
+  box.setAttribute("aria-busy",String(!!request?.pending));
+  if(ch && !list.length && request) {
+    const loading=request.pending;
+    box.append(el("div",{class:"welcome",role:"status"},el("h2",{},loading?"Загружаем сообщения…":"Не удалось получить историю"),
+      loading?null:btn("Загрузить ещё раз",()=>{requestHistory(S.text);renderMessages("keep");})));
+  } else if(!ch || !list.length) {
     const welcome=el("div",{class:"welcome"},
       ch?null:el("img",{class:"helloLogo",src:"zareg.png",alt:""}),
       el("h1",{},ch?ch.name:"Кому напишем?"),
@@ -1053,7 +1354,7 @@ function renderMessages(scroll) {
     const isNew = Date.now() - (S.fresh.get("m" + m.id) || 0) < 600;
     box.append(el("div", { oncontextmenu:e=>{e.preventDefault();actions(m,e);}, class: `msg ${active===String(m.id)?"actionTarget":""} ${m.user_id===S.me?.id?"own":""} ${cont ? "cont" : ""} ${isNew ? (m.user_id === S.me?.id ? "new mine" : "new") : ""}` }, avatar(u),
       el("div", { class: "body" },
-        cont ? null : el("div", { class: "head" }, el("span", { class: "who", style: `color:${u.color}` }, u.name)),
+        cont ? null : el("div", { class: "head" }, el("span", { class:"who","data-color":u.color, style:"color:"+nameColor(u.color) }, u.name)),
         ...messageParts(m)),
       btn("•••",e=>actions(m,e),"del")));
     prev = m;
@@ -1082,7 +1383,8 @@ function openText(id) {
   prefs.channel = id; savePrefs();
   S.unread.delete(id);
   S.typing.clear();
-  if (!S.msgs.has(id)) send({ t: "history", channel: id });
+  $("main").classList.remove("showRooms");
+  if (!S.msgs.has(id)) requestHistory(id);
   renderChannels();
   renderMessages("bottom");
   $("msgInput").focus();
@@ -1205,6 +1507,7 @@ function friendPop(uid, e) {
 }
 
 function openModal(card) {
+  if(settingsOpen && !card.classList.contains("settings")) closeModal();
   closeActions();
   $("modalBody").replaceWith(Object.assign(card, { id: "modalBody" }));
   $("modal").classList.remove("hidden");
@@ -1215,10 +1518,12 @@ function closeModal() {
   if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;}
   sample?.();
   $("modal").classList.add("hidden");
-  if (settingsOpen) { settingsOpen = false; testVoice?.stopTest(); clearInterval(testTimer); testVoice = null; }
+  if(closeTheme){closeTheme();closeTheme=null;}
+  if (settingsOpen) { stopSettingsSection();settingsOpen=false;settingsTab=""; }
+  $("modalBody").replaceChildren();
 }
 $("modal").addEventListener("mousedown", (e) => { if (e.target === $("modal")) closeModal(); });
-addEventListener("keydown", (e) => { if (e.key === "Escape" && !capturing) { closeModal(); closePop(); } });
+addEventListener("keydown", (e) => { if (e.key === "Escape" && !capturing && !$("avatarCrop").open) { closeModal(); closePop(); } });
 
 // ---------- настройки ----------
 
@@ -1250,75 +1555,159 @@ async function devices() {
   } catch { return { inputs: [], outputs: [] }; }
 }
 
-async function openSettings() {
-  if(!S.me)return openModal(el("div",{class:"card"},...networkControls(),btn("Локальная история",openLibrary),el("button",{class:"primary",onclick:closeModal},"Готово")));
-  if(settingsOpen)return;
-  settingsOpen = true;
-  const v = Object.assign({ inputId: "default", outputId: "default", mode: "vad", vadThreshold: 18,
-    noiseSuppression: true, echoCancellation: true, autoGainControl: true }, prefs.voice);
-  let startProbe;
-  const meterSrc = () => voice || testVoice;
+const sections = {
+  profile:["Профиль","person"], look:["Внешний вид","paint"],
+  sounds:["Звук и уведомления","wave"],voice:["Микрофон и связь","mic"],help:["Помощь","help"]
+};
+let settingsTab="", settingsCleanup=null, cancelKey=null;
+function stopSettingsSection(){
+  cancelKey?.();
   clearInterval(testTimer);
-  testTimer = setInterval(() => { if (!voice && testVoice) updateMeter(testVoice.micLevel()); }, 60);
+  testVoice?.stopTest(); testVoice=null;
+  sample?.();sample=null;stopEffects();
+  settingsCleanup?.();settingsCleanup=null;
+}
+function helpSection(){
+  return [
+    el("div",{class:"offlineNote"},icon("check"),"Справка уже на устройстве. Интернет не нужен."),
+    ...guide.map(([title,steps],i)=>el("details",{class:"faq",open:i===0},
+      el("summary",{},title),el("ol",{},steps.map(s=>el("li",{},s))))),
+    wrap(btn("Канал связи",showNetwork), S.me?.handle?btn("Проверить микрофон",()=>openSettings("voice")):null,btn("Что нового",$("news").onclick)),
+    note("Быстрые клавиши в окне Zareg · Ctrl + Shift + M — микрофон, Ctrl + Shift + D — звук.")
+  ];
+}
+function openSettings(tab="profile") {
+  if(!sections[tab])tab="profile";
+  const signed=!!S.me?.handle;
+  if(!signed)tab="help";
+  if(!settingsOpen){
+    closePop();closeModal();
+    settingsOpen=true;
+    const nav=el("nav",{class:"settingsNav","aria-label":"Разделы настроек"},
+      el("h2",{},signed?"Настройки":"Zareg"),
+      ...Object.entries(sections).filter(([id])=>signed||id==="help").map(([id,[label,symbol]])=>{
+        const button=btn(label,()=>openSettings(id),"tab");
+        button.dataset.tab=id;button.prepend(icon(symbol));return button;
+      }),
+      el("span",{class:"spacer"}),
+      el("span",{id:"verLabel",class:"small muted"},demo?"Демо · без сети":"Zareg"));
+    const close=btn(icon("close"),closeModal,"icon dismiss");
+    close.setAttribute("aria-label","Закрыть настройки");
+    openModal(el("div",{class:"card settings"},nav,
+      el("section",{class:"settingsBody"},
+        el("div",{class:"settingsHeading"},el("h2",{id:"currentTab"}),close),
+        el("div",{id:"sectionBody"}))));
+    invoke("version").then(ver=>{if($("verLabel"))$("verLabel").textContent="Zareg "+ver+(demo?" · демо":"");}).catch(()=>{});
+  }
+  if(!$("sectionBody"))return;
+  stopSettingsSection();settingsTab=tab;
+  for(const node of document.querySelectorAll(".tab[data-tab]"))node.setAttribute("aria-current",String(node.dataset.tab===tab));
+  $("currentTab").textContent=sections[tab][0];
+  const body=$("sectionBody");
+  body.replaceChildren();
+  if(tab==="help") body.append(...helpSection().filter(Boolean));
+  if(tab==="profile") body.append(...profileControls().filter(Boolean));
+  if(tab==="look") body.append(...themeControls(false));
+  if(tab==="sounds") body.append(...soundControls().filter(Boolean));
+  if(tab==="voice") voiceControls(body);
+  body.scrollTop=0;
+}
+$("settingsBtn").onclick=()=>openSettings();
+document.querySelector(".mobileSettings").onclick=()=>openSettings();
 
-  const { inputs, outputs } = await devices();
-  if(!settingsOpen)return;
-  const opt = (list, cur) => [el("option", { value: "default" }, "Как в Windows"),
-    ...list.filter((d) => d.deviceId !== "default" && d.deviceId !== "communications")
-      .map((d) => el("option", { value: d.deviceId, selected: d.deviceId === cur }, d.label || "Устройство"))];
-  const inSel = el("select", { "aria-label": "Микрофон" }, opt(inputs, v.inputId));
-  const outSel = el("select", { "aria-label": "Вывод звука" }, opt(outputs, v.outputId));
-  const save = () => { prefs.voice = { ...v }; savePrefs(); renderMe(); };
-  inSel.onchange = async () => { v.inputId = inSel.value; save(); await meterSrc()?.setInput(v.inputId).catch((e) => toast(e.message)); };
-  outSel.onchange = async () => { v.outputId = outSel.value; save(); await voice?.setOutput(v.outputId); };
-
-    const micHelp = el("p", { class:"muted small", role:"status", "aria-live":"polite" });
-    const resetMic = el("button", {type:"button",class:"pill",id:"resetMic"},"Сбросить разрешение на микрофон");
-    if (voice || S.joining) {
-      resetMic.disabled=true;
-      micHelp.textContent="Чтобы сбросить доступ, сначала выйди из звонка.";
-    } else {
-      const probe = new Voice({rtc, me:S.me.id});
-      testVoice=probe;
-      Object.assign(probe.settings,v);
-      const current=()=>settingsOpen && testVoice===probe && !voice && !S.joining;
-      const tryMic=async(reset)=>{
-        if (!current() || resetMic.disabled) return;
-        resetMic.disabled=true;
-        inSel.disabled=true;
-        try {
-          probe.stopTest();
-          updateMeter(0);
-          if(reset){
-            micHelp.textContent="Сбрасываю разрешение для Zareg…";
-            try { await invoke("reset_microphone_permission"); }
-            catch(err) { micHelp.textContent=String(err); return; }
-          }
-          if(!current())return;
-          micHelp.textContent="Когда появится запрос, нажми «Разрешить».";
-          await probe.startTest();
-          if(!current()){ probe.stopTest(); return; }
-          micHelp.textContent="Микрофон работает. Скажи что-нибудь и посмотри на шкалу.";
-          const devicesNow=await devices();
-          if(current()){
-            inSel.replaceChildren(...opt(devicesNow.inputs,probe.settings.inputId));
-            outSel.replaceChildren(...opt(devicesNow.outputs,v.outputId));
-          }
-        } catch(e) {
-          probe.stopTest();
-          micHelp.textContent=e.name==="NotAllowedError" ?
-            (reset?"Доступ всё ещё закрыт. Нажми Win + R, введи ms-settings:privacy-microphone и разреши классическим приложениям доступ к микрофону. Затем повтори сброс.":"Доступ закрыт. Нажми кнопку ниже и выбери «Разрешить».") :
-            e.name==="NotFoundError"?"Не вижу микрофон. Подключи его и снова открой настройки.":
-            "Микрофон не открылся. Проверь выбранное устройство и закрой другие программы, которые его используют.";
-        } finally {
-          resetMic.disabled=false;
-          inSel.disabled=false;
-        }
-      };
-      resetMic.onclick=()=>tryMic(true);
-      inSel.onchange=()=>{probe.settings.inputId=v.inputId=inSel.value;save();tryMic(false);};
-      startProbe=()=>tryMic(false);
+function voiceControls(body) {
+  const v=Object.assign({inputId:"default",outputId:"default",mode:"vad",vadThreshold:18,
+    noiseSuppression:true,echoCancellation:true,autoGainControl:true},prefs.voice);
+  const session=voice;
+  const probe=testVoice=session?null:new Voice({rtc,me:S.me.id});
+  if(probe)Object.assign(probe.settings,v);
+  const current=()=>settingsOpen && settingsTab==="voice" && (session?voice===session:testVoice===probe&&!voice);
+  const save=()=>{prefs.voice={...v};savePrefs();renderMe();renderVoiceBar();};
+  const inSel=el("select",{id:"audioInput","aria-label":"Микрофон",disabled:S.joining});
+  const outSel=el("select",{id:"audioOutput","aria-label":"Вывод звука"});
+  const micHelp=el("p",{class:"muted small",id:"micHelp",role:"status"},
+    session?(demo?"Тест звонка без передачи. Выйди из него для локальной проверки.":"Шкала показывает уровень текущего входа. Для сброса доступа выйди из звонка."):"Тест начнётся только по кнопке. Звук остаётся на устройстве.");
+  const resetMic=btn("Сбросить разрешение на микрофон",()=>checkMic(true));
+  resetMic.id="resetMic";resetMic.disabled=!!(session||S.joining);
+  const testBtn=btn("Проверить микрофон",()=>checkMic(false),"primary");
+  testBtn.id="testMic";testBtn.disabled=!!(session||S.joining);
+  const opt=(list,cur)=>[
+    el("option",{value:"default"},"Как в Windows"),
+    ...list.filter(d=>d.deviceId && !["default","communications"].includes(d.deviceId))
+      .map((d,i)=>el("option",{value:d.deviceId,selected:d.deviceId===cur},d.label||"Устройство "+(i+1))),
+    ...(cur!=="default" && !list.some(d=>d.deviceId===cur)?[el("option",{value:cur,selected:true},"Сохранённое устройство · нет доступа")]:[])
+  ];
+  async function refresh(){
+    const {inputs,outputs}=await devices();
+    if(!current())return;
+    inSel.replaceChildren(...opt(inputs,session?.settings.inputId||v.inputId));
+    outSel.replaceChildren(...opt(outputs,session?.settings.outputId||v.outputId));
+  }
+  refresh();
+  navigator.mediaDevices?.addEventListener?.("devicechange",refresh);
+  settingsCleanup=()=>navigator.mediaDevices?.removeEventListener?.("devicechange",refresh);
+  async function checkMic(reset){
+    if (!current() || !probe || testBtn.disabled || S.joining) return;
+    if(probe.test){
+      probe.stopTest();clearInterval(testTimer);updateMeter(0);
+      testBtn.textContent="Проверить микрофон";
+      micHelp.textContent="Проверка завершена.";
+      if(!reset)return;
     }
+    testBtn.disabled=resetMic.disabled=inSel.disabled=true;
+    try {
+      if(reset && T){
+        micHelp.textContent="Сбрасываем разрешение WebView2 для Zareg…";
+        await invoke("reset_microphone_permission");
+        if(!current())return;
+      }
+      micHelp.textContent="Когда появится запрос, выбери «Разрешить».";
+      await probe.startTest();
+      if(!current()){ probe.stopTest();return; }
+      testBtn.textContent="Остановить проверку";
+      micHelp.textContent=(probe.settings.inputId!==v.inputId?"Сохранённый вход недоступен. Используется системный. ":"")+"Скажи пару слов и посмотри на шкалу.";
+      testTimer=setInterval(()=>updateMeter(probe.micLevel()),60);
+      await refresh();
+    } catch (e) {
+      probe.stopTest();
+      micHelp.textContent=e.name==="NotAllowedError"?
+        (T?"Доступ закрыт. Попробуй сбросить разрешение. В Windows проверь Win + R → ms-settings:privacy-microphone.":"Доступ закрыт. Разреши микрофон в настройках этой страницы и перезагрузи её."):
+        e.name==="NotFoundError"?"Подключи микрофон и выбери его снова.":"Проверка не удалась. Проверь доступ в Windows или открой помощь.";
+      sfx("error");
+    } finally {testBtn.disabled=resetMic.disabled=inSel.disabled=false;}
+  }
+  if(!T) {
+    resetMic.textContent="Как разрешить доступ в браузере";
+    resetMic.onclick=()=>openSettings("help");
+    resetMic.disabled=false;
+  }
+  inSel.onchange=async()=>{
+    if(!current()||S.joining)return;
+    const target=session||probe;
+    const old=target.settings.inputId;
+    inSel.disabled=true;
+    try{
+      await target.setInput(inSel.value);
+      if(!current())return;
+      v.inputId=target.settings.inputId;save();micHelp.textContent="Выбран вход · "+inSel.selectedOptions[0].textContent;
+    } catch {
+      inSel.value=old;
+      micHelp.textContent="Переключение не удалось. Остался прежний вход. Проверь подключение и разрешения.";
+    } finally {inSel.disabled=false;}
+  };
+  outSel.onchange=async()=>{
+    outSel.disabled=true;
+    try{
+      const requested=outSel.value;
+      const actual=await (session||probe).setOutput(requested);
+      if(!current())return;
+      v.outputId=actual||"default";outSel.value=v.outputId;
+      if(v.outputId!==requested)micHelp.textContent="Этот выход недоступен. Используется системный.";
+      if(sfxCtx?.setSinkId)await sfxCtx.setSinkId(v.outputId==="default"?"":v.outputId).catch(()=>{});
+      save();
+    } finally {outSel.disabled=false;}
+  };
+  const meterSrc=()=>current()?(session||probe):null;
   const thr = el("div", { class: "thr", style: `left:${v.vadThreshold}%` });
   const vadRow = el("div", {}, el("label", {}, "Скажи пару слов и подвинь ползунок. Фоновый шум должен остаться слева от черты."),
     el("input", { type: "range", min: 0, max: 100, value: v.vadThreshold, style: "width:100%;accent-color:var(--accent)", oninput: (e) => {
@@ -1330,17 +1719,18 @@ async function openSettings() {
     keyBtn.textContent = "Нажми клавишу…";
     const done = (code) => {
       removeEventListener("keydown", kd, true); removeEventListener("mousedown", md, true);
-      capturing = false;
+      capturing = false; cancelKey=null;
       if (code && code !== "Escape" && VK(code)) { prefs.pttCode = code; prefs.pttVk = VK(code); prefs.pttLabel = keyLabel(code); savePrefs(); applyPttKey(); }
       keyBtn.textContent = prefs.pttLabel; renderMe();
     };
     const kd = (e) => { e.preventDefault(); e.stopPropagation(); done(e.code); };
     const md = (e) => { if (e.button >= 1 && e.target !== keyBtn) { e.preventDefault(); done("Mouse" + (e.button + 2)); } };
-    setTimeout(() => { addEventListener("keydown", kd, true); addEventListener("mousedown", md, true); }, 0);
+    cancelKey=()=>done(null);
+    setTimeout(() => { if(!capturing)return; addEventListener("keydown", kd, true); addEventListener("mousedown", md, true); }, 0);
   };
   const pttRow = el("div", { class: "row" }, el("span", { class: "muted", style: "flex-grow:1" }, "Клавиша (работает и поверх игры)"), keyBtn);
   const modeBtns = ["ptt", "vad"].map((mode) => el("button", { class: `pill ${v.mode === mode ? "on" : ""}`, onclick: () => {
-    v.mode = mode; save(); if (voice) { voice.settings.mode = mode; voice.applyGate(); }
+    v.mode = mode; save(); if (voice) { voice.setPtt(false); voice.settings.mode = mode; voice.applyGate(); renderChannels(); }
     modeBtns.forEach((b, i) => b.classList.toggle("on", ["ptt", "vad"][i] === mode));
     pttRow.classList.toggle("hidden", mode !== "ptt"); vadRow.classList.toggle("hidden", mode !== "vad");
     applyPttKey();
@@ -1352,72 +1742,34 @@ async function openSettings() {
     v[key] = e.target.checked; save(); const t = meterSrc(); if (t) { t.settings[key] = v[key]; await t.reapplyProcessing().catch(() => {}); }
   } }), text);
 
-  const pref = (key, text) => el("label", { class: "check" }, el("input", { type: "checkbox", checked: !!prefs[key], onchange: (e) => {
-    prefs[key] = e.target.checked; savePrefs(); if(key==="ringtone"){if(prefs.ringtone)previewChime();else{ringing?.stop?.();sample?.();}return;} if (e.target.checked) sfx(key === "msgSound" ? "msg" : key === "pttClick" ? "ptt" : "join");
-  } }), text);
-  const pName = el("input", { value: S.me.name, maxlength: 24 });
-  const pHandle = el("input", { value: S.me.handle || "", maxlength: 20, spellcheck: "false" });
-  const status = el("input", { value: prefs.status, maxlength: 60, placeholder: "Например, «Слушаю музыку»" });
-  status.onchange = () => { prefs.status = status.value.trim(); savePrefs(); updateGame(); };
   const quality = el("select", { onchange: (e) => { prefs.quality = e.target.value; savePrefs(); } },
     el("option",{value:"eco",selected:prefs.quality==="eco"},"Экономия (480p, 15 к/с)"),
     el("option",{value:"hd",selected:prefs.quality==="hd"},"Стандарт (720p, 30 к/с)"),
     el("option", { value: "detail", selected: prefs.quality === "detail" }, "Чёткость (1080p, 30 к/с), для текста и карт"),
     el("option", { value: "smooth", selected: prefs.quality === "smooth" }, "Плавность (1080p, 60 к/с), для игр"));
-
-  const kids = [
-    el("h2", {}, "Голос"),
-    el("label", {}, "Микрофон", inSel),
-    el("div", { class: "meter" }, el("div", { class: "lvl", id: "meterLvl" }), thr),
-    micHelp, resetMic,
-    el("label", {}, "Вывод звука", outSel),
-    el("div", { class: "seg" }, modeBtns), pttRow, vadRow,
-    check("noiseSuppression", "Шумоподавление"), check("echoCancellation", "Убирать эхо"), check("autoGainControl", "Выравнивать громкость микрофона"),
-    el("h2", {}, "Звуки"),
-    el("div",{class:"row"},pref("ringtone","Рингтон звонков"),btn("▶ Входящий",()=>previewChime(true)),btn("▶ Исходящий",()=>previewChime(false))),
-    ringControl(),
-    pref("sounds", "Звуки входа, микрофона и показа экрана"),
-    el("label", {}, "Громкость звуков", el("input", { type: "range", min: 10, max: 150, value: Math.round(prefs.soundVol * 100),
-      style: "width:100%;accent-color:var(--accent);padding:0", oninput: (e) => { prefs.soundVol = e.target.value / 100; sample?.setVolume(ringVolume()); ringing?.stop?.setVolume(ringVolume()); savePrefs(); },
-      onchange: () => sfx("peerIn") })),
-    pref("msgSound", "Звук сообщений в личке и других чатах"),
-    pref("pttClick", "Тихий щелчок при нажатии «Нажми и говори»"),
-    el("h2", {}, "Демонстрация экрана"), el("label", {}, "Качество", quality),
-    el("h2", {}, "Профиль"),
-    el("div", { class: "row" }, el("label", { style: "flex:1" }, "Имя", pName), el("label", { style: "flex:1" }, "Ник", el("div", { class: "handle" }, el("span", {}, "@"), pHandle))),
-    el("div", { class: "row" }, el("span", { class: "spacer" }), el("button", { class: "pill", onclick: () => send({ t: "profile", name: pName.value, handle: pHandle.value }) }, "Сохранить имя и ник")),
-    el("label", {}, "Чем занят? Это увидят друзья", status),
-  ];
-  kids.unshift(wrap(btn("Темы",()=>themes()),btn("Оформление",customize),btn("Игры и звонки",activitySettings),btn("Мои звуки",tune),btn("Мой профиль",profileCard),btn("Что нового",$("news").onclick)));
-  if(!demo)kids.push(...networkControls());
-  if (S.me.owner) {
-    kids.push(el("h2", {}, "Позвать друга"), el("div", { class: "row" },
-      el("span", { class: "muted small" }, "Отправь другу отдельный ключ в личку. Свой ключ оставь себе.")));
-  }
-  kids.push(el("div", { class: "row" },
-    el("button", { class: "pill danger", onclick: () => {
-      if(demo)return location.reload();
-      if (!confirm("Выйти из Zareg на этом компьютере? Чтобы вернуться, тебе понадобится ключ.")) return;
-      if(!demo){store.set("auth",null);store.set("archiveUid",null);wipeArchive().finally(()=>location.reload());}else location.reload();
-    } }, "Выйти из аккаунта"),
-    el("span", { class: "spacer" }), el("span", { class: "muted tiny", id: "verLabel" }),
-    el("button", { class: "primary", onclick: closeModal }, "Готово")));
-  openModal(el("div", { class: "card" }, kids));
-  if(!demo)startProbe?.();
-  invoke("version").then((ver) => { const l = $("verLabel"); if (l) l.textContent = "версия " + ver; }).catch(() => {});
+  body.append(
+    el("div",{class:"deviceGrid"},el("label",{},"Микрофон",inSel),el("label",{},"Вывод звука",outSel)),
+    el("div",{class:"meter"},el("div",{class:"lvl",id:"meterLvl"}),thr),
+    micHelp,wrap(testBtn,resetMic),el("div",{class:"seg"},modeBtns),pttRow,vadRow,
+    check("noiseSuppression","Шумоподавление"),check("echoCancellation","Убирать эхо"),check("autoGainControl","Выравнивать громкость"),
+    ...networkControls().filter(Boolean),
+    el("h3",{},"Камера и экран"),el("label",{},"Качество демонстрации",quality),
+    wrap(btn("Игры и звонки",activitySettings),btn("Копия переписки",openLibrary)));
 }
-$("settingsBtn").onclick = openSettings;
 
 // Микрофон или наушники отключили/подключили: переподключаемся сами.
 navigator.mediaDevices?.addEventListener("devicechange", async () => {
-  if (!voice) return;
+  const owner=voice;
+  if (!owner || demo || S.joining) return;
   const { inputs, outputs } = await devices();
+  if (voice!==owner || !inputs.length && !outputs.length) return;
   if (voice.settings.inputId !== "default" && !inputs.some((d) => d.deviceId === voice.settings.inputId)) {
     toast("Микрофон отключился. Выбираю микрофон по умолчанию.");
     await voice.setInput("default").catch(() => {});
   } else if (voice.settings.inputId === "default") {
     await voice.setInput("default").catch(() => {});
   }
+  if(voice!==owner)return;
   if (voice.settings.outputId !== "default" && !outputs.some((d) => d.deviceId === voice.settings.outputId)) await voice.setOutput("default");
   else await voice.applyOutput();
 });
@@ -1440,7 +1792,7 @@ async function checkUpdate() {
 }
 
 // Liquid: local state is scoped to the currently authenticated profile.
-let demo=false, compose=null, recording=null, callSince=0, readTimer;
+let compose=null, recording=null, captureGeneration=0, callSince=0, readTimer;
 const demoFiles=new Map(), mediaCache=new Map(), seenBy=new Map();
 const localKey=()=> "liquid."+(demo?"preview":S.me?.id);
 const local=()=>store.get(localKey(),{});
@@ -1491,38 +1843,113 @@ const palettes={
  oled:["OLED","#000000","#080808","#000000","#b9e8d8","#0000","#0000"],
  custom:["Своя","#151120","#261e35","#20152eb0","#ffcead","#c57ace61","#eb925949"]
 };
+for (const [id,[label]] of Object.entries(designs)) {
+  const {base,solid,raised,tint,selected}=themeTokens(id);
+  palettes[id]=[label,base,solid,solid,tint,raised,selected];
+}
 const validColor=(v,d)=>/^#[0-9a-f]{6}$/i.test(v)?v:d;
 const scopeKey=()=>S.me&&S.text?localKey()+".theme."+S.text:null;
-function appearance(){
- const root=document.documentElement;
- const id=scopeKey()&&store.get(scopeKey(),null)||prefs.palette||(prefs.light?"light":"glass");
- const [label,base,solid,glass,tint,glow,aura]=palettes[id]||palettes.glass;
- root.dataset.theme=id;
- for(const [k,v] of Object.entries({base:id==="custom"?validColor(prefs.base,base):base,solid,glass,tint:validColor(prefs.tints?.[id],tint),glow,aura}))
-   root.style.setProperty("--"+k,v);
- root.style.setProperty("--opacity",Math.max(30,Math.min(100,prefs.opacity||72))+"%");
- root.classList.toggle("light",id==="light");root.classList.toggle("lite",!!prefs.lite);root.classList.toggle("compact",!!prefs.compact);
- const bg=store.get("wall","");$("app").style.background=prefs.lite||id==="oled"||!/^data:image\/(?:gif|webp);base64,[A-Za-z0-9+/=]+$/.test(bg)?"":'linear-gradient(#05092355,#05092355),url("'+bg+'") center/cover';
+const globalTheme=()=>Object.hasOwn(palettes,prefs.palette)?prefs.palette:(prefs.light?"light":demo?"graphite":"glass");
+function nameColor(value) {
+  const root=document.documentElement;
+  const bg=root.style.getPropertyValue("--raised");
+  const color=validColor(value,"#89bff7");
+  return bg && contrast(color,bg)>=4.5?color:"var(--ink)";
 }
-function themes(chat=false){
- const key=chat?scopeKey():null, id=key&&store.get(key,null)||prefs.palette||"glass";
- const grid=el("div",{class:"swatches"});
- for(const [name,[label,base,solid,g,tint,glow,aura]] of Object.entries(palettes)){
-   const b=btn(label,()=>{if(key)store.set(key,name);else{prefs.palette=name;savePrefs();}appearance();themes(chat);},"swatch"+(name===id?" chosen":""));
-   b.prepend(el("span",{style:"background:radial-gradient(ellipse at 10% 10%,"+glow+",transparent),radial-gradient(ellipse at 90% 90%,"+aura+",transparent),"+base},el("i",{style:"background:"+tint})));
-   grid.append(b);
- }
- const accent=el("input",{type:"color",value:prefs.tints?.[id]||palettes[id][4],oninput:e=>{
-   prefs.tints??={};prefs.tints[id]=e.target.value;savePrefs();appearance();
- }});
- sheet(chat?"Тема этого чата":"Оформление",grid,
- key?btn("Как в приложении",()=>{store.set(key,null);appearance();closeModal();}):null,
- el("label",{},"Акцент темы",accent),
- id==="custom"?el("label",{},"Цвет фона",el("input",{type:"color",value:prefs.base||palettes.custom[1],oninput:e=>{prefs.base=e.target.value;savePrefs();appearance();}})):null,
- el("label",{},"Плотность стекла",el("input",{type:"range",min:30,max:100,value:prefs.opacity||72,oninput:e=>{prefs.opacity=+e.target.value;savePrefs();appearance();}})),
- toggle("Компактный вид","compact"),toggle("Без эффектов и анимаций","lite"),
- btn("Обои, уведомления и поведение",customize));
+function appearance(forced=null,options=prefs){
+  const root=document.documentElement;
+  const chosen=forced||scopeKey()&&store.get(scopeKey(),null)||globalTheme();
+  const id=Object.hasOwn(palettes,chosen)?chosen:"glass";
+  const [,base,solid,glass,tint,glow,aura]=palettes[id];
+  const light=["light","rose","lavender"].includes(id);
+  const design=themeTokens(id);
+  const colors=design || (light?
+    {ink:"#14213a",dim:"#425372",raised:"#f7faff",selected:"#d3e2f5",ok:"#15614c",error:"#992635",alert:"#ffe3e6",outline:"#6f778d"}:
+    {ink:"#f4f6ff",dim:"#bcc8e2",raised:id==="oled"?"#151515":solid,selected:id==="oled"?"#252525":"#2a3a57",ok:"#88e6be",error:"#ffb2b4",alert:"#492633",outline:"#8e9cbb"});
+  const accent=validColor(options.tints?.[id],tint);
+  const style={...colors,base:id==="custom"?validColor(options.base,base):base,solid,glass,tint:accent,glow,aura,
+    onTint:foreground(accent), readable:contrast(accent,solid)>=4.5?accent:colors.ink};
+  root.dataset.theme=id;
+  root.classList.toggle("solidTheme",!!design);
+  for(const [k,v] of Object.entries(style))root.style.setProperty("--"+k,v);
+  root.style.setProperty("--opacity",Math.max(30,Math.min(100,options.opacity||72))+"%");
+  root.classList.toggle("light",light);
+  root.classList.toggle("lite",!!options.lite);
+  root.classList.toggle("compact",!!options.compact);
+  const bg=store.get("wall","");
+  const wall=!options.lite && id!=="oled" && /^data:image\/(?:gif|webp);base64,[A-Za-z0-9+/=]+$/.test(bg);
+  root.classList.toggle("wallpaper",!!wall);
+  $("app").style.background=wall?'linear-gradient(#05092366,#05092366),url("'+bg+'") center/cover':"";
+  for (const name of document.querySelectorAll(".who[data-color]")) name.style.color=nameColor(name.dataset.color);
 }
+function themes(chat=false) {
+  if(!chat)return openSettings("look");
+  sheet("Тема этого чата",...themeControls(true));
+}
+function themeControls(chat) {
+  const key=chat?scopeKey():null, saved=key&&store.get(key,null);
+  let picked=saved&&Object.hasOwn(palettes,saved)?saved:globalTheme();
+  const pending={...prefs,tints:{...prefs.tints}};
+  const grid=el("div",{class:"swatches"});
+  const active=el("strong",{});
+  const accent=el("input",{type:"color","aria-label":"Акцент темы",oninput:()=>{
+    pending.tints[picked]=accent.value;paint();
+  }});
+  const base=el("input",{type:"color",value:pending.base||palettes.custom[1],oninput:()=>{pending.base=base.value;paint();}});
+  const bg=el("label",{},"Цвет фона",base);
+  const opacity=el("label",{},"Плотность стекла",el("input",{type:"range",min:30,max:100,value:prefs.opacity||72,oninput:e=>{pending.opacity=+e.target.value;paint();}}));
+  const preview=el("div",{class:"miniChat"},el("span",{},"Как слышно?"),el("span",{},"Отлично!"));
+  function paint(){
+    appearance(picked,pending);
+    active.textContent="Предпросмотр · "+palettes[picked][0];
+    bg.classList.toggle("hidden",picked!=="custom");
+    opacity.classList.toggle("hidden",!!designs[picked]);
+    accent.value=pending.tints[picked]||palettes[picked][4];
+    for(const node of grid.children){
+      const on=node.dataset.id===picked;
+      node.setAttribute("aria-pressed",String(on));node.classList.toggle("chosen",on);
+    }
+  }
+  for(const id of [...Object.keys(designs),...Object.keys(palettes).filter(x=>!designs[x])]){
+    const [label,base,solid,g,tint,glow,aura]=palettes[id];
+    const b=btn(label,()=>{picked=id;paint();},"swatch");
+    b.dataset.id=id;b.title=label;
+    b.prepend(el("span",{style:"background:linear-gradient(112deg,"+base+" 38%,"+solid+" 38% 72%,"+aura+" 72%),"+glow},
+      el("i",{style:"background:"+tint})));
+    grid.append(b);
+  }
+  function apply(){
+    if (key) store.set(key,picked);
+    else prefs.palette=picked;
+    Object.assign(prefs,{tints:pending.tints,base:pending.base,opacity:pending.opacity});
+    if(!savePrefs())return;
+    if (key) closeModal();
+    appearance();
+    toast(!key&&scopeKey()&&store.get(scopeKey(),null)?"Для этого чата действует отдельная тема":"Тема сохранена");
+  }
+  const check=(title,k)=>el("label",{class:"row"},el("input",{type:"checkbox",checked:!!prefs[k],onchange:e=>{
+    prefs[k]=pending[k]=e.target.checked;savePrefs();paint();
+  }}),title);
+  paint();
+  const reset=()=>appearance();
+  if(chat)closeTheme=reset;else settingsCleanup=reset;
+  return [
+    wrap(active,btn("Применить",apply,"primary"),btn("Отмена",()=>{closeModal();appearance();})),
+    grid,preview,wrap(el("label",{class:"row"},"Акцент",accent),btn("Вернуть цвет",()=>{delete pending.tints[picked];paint();}),bg),opacity,
+    key?btn("Как в приложении",()=>{store.set(key,null);closeModal();appearance();}):null,
+    chat?note("Тема меняется только здесь. Акцент и плотность общие для приложения."):null,
+    !chat?el("h3",{},"Сразу на этом устройстве"):null,
+    !chat?wrap(check("Компактный вид","compact"),check("Без анимаций","lite")):null,
+    !chat?wrap(btn("Свои обои",()=>picker("image/*",async file=>{
+      const b=await decorative(file,1440,1200000);
+      if(b.size>1200000)throw Error("Выбери картинку поменьше");
+      store.set("wall","data:"+b.type+";base64,"+await encode(b));paint();
+    })),btn("Сбросить фон",()=>{store.set("wall","");paint();})):null,
+    !demo&&!chat?toggle("Сворачивать в трей при закрытии","tray",enabled=>invoke("tray_mode",{enabled})):null,
+    !demo&&!chat?toggle("Открывать при входе в Windows","startup",enabled=>invoke("startup",{enabled})):null
+  ].filter(Boolean);
+}
+let closeTheme=null;
 function toggle(label,k,action){
  const input=el("input",{type:"checkbox",checked:!!prefs[k],onchange:async()=>{
   try{await action?.(input.checked);prefs[k]=input.checked;savePrefs();appearance();}
@@ -1534,55 +1961,113 @@ const picker=(accept,fn)=>{
  const file=el("input",{type:"file",accept,onchange:()=>{if(file.files[0])Promise.resolve(fn(file.files[0])).catch(e=>toast(String(e)));}});
  file.click();
 };
-function customize(){
- sheet("Вид и поведение",btn("Темы и прозрачность",()=>themes()),
- wrap(btn("Свои обои",()=>picker("image/*",async file=>{
- const b=await decorative(file,1440,1200000);if(b.size>1200000)throw Error("Выбери картинку поменьше");
- store.set("wall","data:"+b.type+";base64,"+await encode(b));appearance();
- })),btn("Сбросить фон",()=>{store.set("wall","");appearance();})),
- demo?null:toggle("Уведомления Windows","notify"),toggle("Игровой режим · без звуков и уведомлений чата","game"),
- toggle("При закрытии сворачивать в трей","tray",enabled=>invoke("tray_mode",{enabled})),
- demo?null:toggle("Запускать при входе в Windows","startup",enabled=>invoke("startup",{enabled})),
- note("Ctrl + Shift + M — микрофон, Ctrl + Shift + D — звук, пока окно активно."),
- btn("Очистить кеш вложений",()=>{clearMedia();toast("Кеш очищен");}));
-}
 async function avatarPreview(file){
  return el("img",{src:"data:"+file.type+";base64,"+await encode(file),alt:"Выбранный аватар"});
 }
-function profileCard(){
- const u=user(S.me.id),bio=el("input",{value:u.bio||"",placeholder:"О себе",maxlength:160}),color=el("input",{type:"color",value:u.color});
- const hidden=el("input",{type:"checkbox",checked:!!u.hidden});
- const files={pic:u.pic,banner:u.banner};
- const frame=el("select",{},...Object.entries({"":"Без рамки",glow:"Свечение",orbit:"Орбита",ice:"Лёд"}).map(([value,label])=>el("option",{value,selected:value===u.frame},label)));
- const badge=el("select",{},...["","🎧","🎮","✨","🌙","🔥","🐾"].map(value=>el("option",{value,selected:value===u.badge},value||"Без значка")));
- const face=avatar(u);
- let pic=null;
- const change=btn("Аватар",()=>picker("image/*",async file=>{
-   const selected=await cropAvatar(file);
-   if(!selected||!face.isConnected)return;
-   const preview=await avatarPreview(selected);
-   pic=selected;
-   const mark=face.querySelector(".mark");
-   face.replaceChildren(preview);
-   if(mark)face.append(mark);
-   change.textContent="Заменить аватар";
- }));
- const banner=btn("Баннер",()=>picker("image/*",async file=>{
-   files.banner=await uploadAsset(await decorative(file,800,524288));banner.textContent="✓ Баннер";
- }));
- const save=btn("Сохранить",async()=>{
-   if(!networkRequired()||save.disabled)return;
-   save.disabled=change.disabled=banner.disabled=true;
-   try{
-     if(pic)files.pic=await uploadAsset(pic);
-     if(!save.isConnected||u.id!==S.me?.id||!networkRequired())return;
-     send({t:"card",...files,frame:frame.value,badge:badge.value,bio:bio.value,color:color.value,hidden:hidden.checked});
-     closeModal();
-   }catch(e){toast(String(e));}
-   finally{save.disabled=change.disabled=banner.disabled=false;}
- },"primary");
- sheet("Мой профиль",u.banner?photoView(u.banner,"cover"):null,wrap(face,el("strong",{},u.name),"@"+u.handle),bio,
- el("label",{},"Цвет имени",color),wrap(change,banner),wrap(frame,badge),wrap(hidden,"Невидимый вне звонка"),save);
+let profilePending=null;
+function submitProfile(message) {
+  if (profilePending || !online) return Promise.reject(Error("Подожди подключения и повтори сохранение"));
+  return new Promise((ok,no)=>{
+    const done=(fn,value)=>{
+      clearTimeout(timer);
+      if(profilePending===pending)profilePending=null;
+      fn(value);
+    };
+    const pending=profilePending={kind:message.t,message,resolve:()=>done(ok),reject:e=>done(no,e)};
+    const timer=setTimeout(()=>pending.reject(Error("Сервер не подтвердил изменения. Проверь профиль и повтори сохранение.")),12000);
+    try { send(message); } catch(error) { pending.reject(error); }
+  });
+}
+function verifyCard(){
+  if(profilePending?.kind!=="card")return;
+  const u=user(S.me.id),expected=profilePending.message;
+  if(["pic","banner","bio","frame","badge","color"].every(k=>(u[k]||"")===(expected[k]||"")) && !!u.hidden===expected.hidden)profilePending.resolve();
+}
+function profileControls(){
+  const u=user(S.me.id);
+  const name=el("input",{id:"editName",value:u.name,maxlength:24,autocomplete:"off"});
+  const handle=el("input",{id:"editHandle",value:u.handle||"",maxlength:20,spellcheck:"false",autocomplete:"off"});
+  const status=el("input",{id:"editStatus",value:prefs.status||"",maxlength:60,placeholder:"Например, «Освобожусь после девяти»"});
+  const bio=el("textarea",{id:"editBio",rows:2,placeholder:"Расскажи о себе",maxlength:160},u.bio||"");
+  const color=el("input",{type:"color",id:"editColor",value:validColor(u.color,"#77efce")});
+  const hidden=el("input",{type:"checkbox",id:"editHidden",checked:!!u.hidden});
+  const frame=el("select",{},...Object.entries({"":"Без рамки",glow:"Свечение",orbit:"Орбита",ice:"Лёд"}).map(([value,label])=>el("option",{value,selected:value===u.frame},label)));
+  const badge=el("select",{},...["","🎧","🎮","✨","🌙","🔥","🐾"].map(value=>el("option",{value,selected:value===u.badge},value||"Без значка")));
+  let pic=null,banner=null,preview=null;
+  const stage=el("div",{class:"profileStage"});
+  const cover=el("div",{class:"profileCover"},u.banner?photoView(u.banner,"cover"):null);
+  const identity=el("div",{class:"identity"});
+  stage.append(cover,identity);
+  function paint(){
+    stage.style.setProperty("--profile",color.value);
+    const face=avatar({...u,name:name.value,color:color.value,badge:badge.value,frame:frame.value});
+    if(preview)face.replaceChildren(preview,...face.querySelectorAll(".mark"));
+    identity.replaceChildren(face,el("div",{class:"bioPreview"},
+      el("strong",{},name.value||"Твоё имя"),el("span",{},"@"+handle.value.replace(/^@/,"")),
+      el("p",{},status.value||"Без статуса"),bio.value?el("div",{},bio.value):null));
+  }
+  for(const field of [name,handle,status,bio,color,frame,badge])field.oninput=paint;
+  paint();
+  const change=btn("Изменить аватар",()=>picker("image/*",async file=>{
+    const cropped=await cropAvatar(file);
+    if(!cropped || !stage.isConnected)return;
+    preview=await avatarPreview(cropped);pic=cropped;paint();
+  }));
+  const changeBanner=btn("Выбрать баннер",()=>picker("image/*",async file=>{
+    const selected=await decorative(file,800,524288);
+    if(!stage.isConnected)return;
+    banner=selected;cover.replaceChildren(await avatarPreview(banner));
+  }));
+  const error=el("div",{class:"error",role:"alert"});
+  const controls=[name,handle,status,bio,color,hidden,frame,badge,change,changeBanner];
+  const save=btn("Сохранить профиль",async()=>{
+    if(!networkRequired()||save.disabled||profilePending)return;
+    const label=name.value.trim().replace(/\s+/g," "),nick=handle.value.trim().replace(/^@/,"").toLowerCase();
+    if(label.length<2||!/^[a-z0-9_.]{3,20}$/.test(nick)){
+      error.textContent="Имя — от двух символов. Ник — 3–20 латинских букв, цифр, точек или знаков _.";
+      return;
+    }
+    error.textContent="";
+    for(const c of [save,...controls])c.disabled=true;
+    const account=auth, current=()=>stage.isConnected && account===auth && u.id===S.me?.id && online;
+    try{
+      const changedName=label!==u.name||nick!==u.handle;
+      const card={t:"card",pic:u.pic,banner:u.banner,frame:frame.value,badge:badge.value,bio:bio.value,color:color.value,hidden:hidden.checked};
+      if(pic)card.pic=await uploadAsset(pic);
+      if(!current())return;
+      if(banner)card.banner=await uploadAsset(banner);
+      if(!current())return;
+      if(changedName)await submitProfile({t:"profile",name:label,handle:nick});
+      if(!current())return;
+      const hasCardChanges=!!pic||!!banner||["frame","badge","bio","color"].some(k=>(u[k]||"")!==card[k])||!!u.hidden!==card.hidden;
+      if(hasCardChanges)await submitProfile(card);
+      if(!current())return;
+      prefs.status=status.value.trim();
+      if(demo)await rememberDemoProfile();
+      if(!savePrefs())return;
+      updateGame();renderAll();closeModal();
+      toast(demo?"Изменения сохранены в демо":"Профиль сохранён");
+    }catch(e){error.textContent=e.message||String(e);sfx("error");}
+    finally{for(const c of [save,...controls])c.disabled=false;}
+  },"primary");
+  save.id="saveProfile";
+  const exit=btn(demo?"К началу демо":"Выйти из аккаунта",()=>{
+    if(demo)return location.reload();
+    if(!confirm("Выйти из Zareg на этом компьютере? Для входа понадобится ключ."))return;
+    if(voice)leaveRoom(true);
+    store.set("auth",null);store.set("archiveUid",null);wipeArchive().finally(()=>location.reload());
+  },"pill danger");
+  return [
+    stage,wrap(change,changeBanner,el("label",{class:"row"},"Акцент",color)),
+    el("div",{class:"deviceGrid"},el("label",{},"Имя",name),el("label",{},"Ник",handle)),
+    el("label",{},"Статус для друзей",status),el("label",{},"О себе",bio),
+    el("div",{class:"deviceGrid"},el("label",{},"Рамка",frame),el("label",{},"Значок",badge)),
+    el("label",{class:"row"},hidden,"Скрывать присутствие вне звонка"),
+    note(demo?"Это локальный пример. Данные не отправляются.":"Карточку видят друзья, участники общих групп и обе стороны заявки в друзья. Статус видят друзья. Скрытие присутствия не скрывает сам профиль."),
+    error,el("div",{class:"saveLine"},save,btn("Отмена",closeModal)),
+    wrap(btn("Игровой статус",activitySettings),btn("Очистить кеш вложений",()=>{clearMedia();toast("Кеш очищен");}),exit),
+    S.me.owner?note("Для приглашения отправь другу отдельный ключ. Свой ключ оставь себе."):null
+  ];
 }
 function chatMenu(){
  const id=S.text,g=group(id),items=S.msgs.get(id)||[];
@@ -1874,6 +2359,7 @@ function mediaNode(m){
  holder.append(btn(audio?"▶ Голосовое сообщение":ex.circle?"◉ Видеокружок":"▶ "+(ex.file||"Видео"),load));return holder;
 }
 function discardRec(){
+ ++captureGeneration;
  if(!recording)return;
  recording.cancelled=true;
  if(recording.rec.state==="recording")recording.rec.stop();
@@ -1883,12 +2369,12 @@ function discardRec(){
 $("record").onclick=async()=>{
  if(recording){recording.rec.stop();return;}
  if(!networkRequired())return;
- if(!permitted(S.text)||S.room||compose?.kind==="edit")return toast("Запись доступна в чате вне звонка");
- const channel=S.text;
+ if(!permitted(S.text)||S.room||S.joining||compose?.kind==="edit")return toast("Запись доступна в чате вне звонка");
+ const channel=S.text, account=auth, generation=++captureGeneration;
  let stream;
  try{
  stream=await navigator.mediaDevices.getUserMedia({audio:microphoneChoice()});
- if(channel!==S.text||recording){stream.getTracks().forEach(t=>t.stop());return;}
+ if(channel!==S.text||recording||S.room||S.joining||!online||account!==auth||generation!==captureGeneration){stream.getTracks().forEach(t=>t.stop());return;}
  const rec=new MediaRecorder(stream,{mimeType:"audio/webm;codecs=opus",audioBitsPerSecond:32000});
  const chunks=[],state=recording={stream,rec};let sec=0;
  rec.ondataavailable=e=>chunks.push(e.data);
@@ -1943,21 +2429,78 @@ function simulate(m){
  }
  if(m.t==="seen")return onMessage({...m,uid:id});
  if(m.t==="delete_msg"){for(const list of sampleLog.values()){const i=list.findIndex(x=>x.id===m.id);if(i>=0)list.splice(i,1);}return onMessage({t:"msg_deleted",id:m.id});}
- if(m.t==="card"){Object.assign(user(id),m);renderAll();return;}
+ if(m.t==="profile"){
+   Object.assign(user(id),{name:m.name,handle:m.handle});
+   onMessage({t:"profile",ok:true,me:user(id)});renderAll();return;
+ }
+ if(m.t==="card"){
+   const {t,...card}=m;Object.assign(user(id),card);
+   verifyCard();renderAll();rememberDemoProfile().catch(()=>toast("Не удалось сохранить данные демо"));return;
+ }
+ if(m.t==="search")return showSearch({q:m.q,messages:[...sampleLog.values()].flat().filter(x=>x.text?.toLowerCase().includes(m.q.toLowerCase()))});
  if(m.t==="manage"){const g=group(m.channel);if(m.pic)g.pic=m.pic;if(m.add)g.members.push(m.add);if(m.remove)g.members=g.members.filter(x=>x!==m.remove);renderAll();return;}
  if(m.t==="create_group"){const room="g:"+crypto.randomUUID().replaceAll("-","").slice(0,20);S.channels.push({id:room,kind:"group",name:m.name,owner:id,members:[id,...m.members]});openText(room);return;}
  if(!["typing","status","voice","call_event"].includes(m.t))toast("В демо доступны только локальные действия");
 }
-$("demo").onclick=()=>{
- demo=true;online=true;auth=null;
- const users=["Ты","Лиса","Марк","Соня","Лёша"].map((name,i)=>({id:String(i+1).repeat(12),name,handle:["me","fox","mark","so","alex"][i],color:["#87e6cc","#e09ee9","#75c6ed","#ffb976","#b9a2ff"][i],rel:i?"friend":"me"}));
- const ids=users.map(x=>x.id),room="g:"+"A".repeat(20),now=Date.now();
- const groups=[{id:room,kind:"group",members:ids.slice(0,4),owner:ids[0],name:"После девяти",ts:now},{id:"g:"+"B".repeat(20),name:"На выходных",kind:"group",owner:ids[0],members:ids,ts:now-120000}];
- sampleLog.set(room,[[1,"Народ, сегодня собираемся? 👀"],[2,"Я за! В девять буду дома"],[0,"С меня музыка. Кто выбирает игру?"],[3,"Давайте в кооп, в прошлый раз так и не прошли финал 😅"],[0,"Договорились, тогда в 21:15 ✨"]].map(([i,text],j)=>({channel:room,id:j+1,user_id:ids[i],ts:now-(6-j)*74000,text,extra:j===3?JSON.stringify({reactions:{[ids[0]]:"🔥",[ids[1]]:"🔥"}}):"{}"})));
- prefs.channel=room;$("login").classList.add("hidden");$("updateBadge").classList.remove("hidden");$("updateBtn").textContent="↓ Обновить · демо";$("updateBtn").onclick=$("news").onclick;
- netStatus("Демо · без сети");
- onMessage({t:"ready",liquid:true,privateChats:true,realtime:false,me:users[0],users,groups,dms:[],presence:{[ids[1]]:{},[ids[2]]:{}}});
-};
+// Illustration paths are local constants. User data is never parsed as markup.
+function portrait(key){
+  const art={
+    moon:["#322d67",'<circle cx="48" cy="48" r="32" fill="#6860aa"/><path fill="#ffe2a1" d="M56 20A30 30 0 1 0 78 64Q32 69 56 20Z"/><path fill="#faf5ff" d="m66 23 3 10 10 3-10 3-3 10-3-10-10-3 10-3zM28 17l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/>'],
+    hills:["#bce3ed",'<circle cx="66" cy="28" r="16" fill="#fff3ac"/><path fill="#33756e" d="M0 70 36 20l39 50v30H0Z"/><path fill="#eafff6" d="m22 40 14-20 15 20-12-5-7 6-4-5z"/><path fill="#193e4d" d="M0 100 70 40l30 32v28z"/><path fill="#7aceac" d="M0 69q44-22 100 17v14H0z"/>'],
+    fox:["#ffc58b",'<path fill="#b33b27" d="M12 17 40 33h20l28-16-4 49H16z"/><path fill="#ff733b" d="M6 57 29 30q21-13 42 0l23 27Q82 83 50 89 18 83 6 57Z"/><path fill="#fff2d6" d="M6 57q30-8 44 14 14-22 44-14Q82 83 50 89 18 83 6 57Z"/><ellipse cx="50" cy="69" rx="7" ry="5" fill="#402734"/><circle cx="33" cy="51" r="4"/><circle cx="67" cy="51" r="4"/>'],
+    bird:["#a5e5ea",'<path fill="#285777" d="M20 100V53Q20 9 59 17q29 8 22 49l10 34z"/><path fill="#fff6d8" d="M27 100V56c0-22 20-25 26-11 20-16 22 7 22 17l5 38z"/><path fill="#f3a043" d="m48 62 7-5 7 5-7 7z"/><circle cx="40" cy="53" r="4"/><circle cx="67" cy="53" r="4"/>'],
+    cat:["#d5bbf0",'<path fill="#483554" d="M12 17 40 34h20l28-17v43q0 26-38 26T12 60z"/><path fill="#ffd7c7" d="m44 65 6 7 6-7z"/><circle cx="34" cy="54" r="6" fill="#edfc97"/><circle cx="66" cy="54" r="6" fill="#edfc97"/><path stroke="#342435" stroke-width="5" d="M34 49v10m32-10v10"/>'],
+    bear:["#f5d98d",'<g fill="#855337"><circle cx="24" cy="29" r="14"/><circle cx="76" cy="29" r="14"/><circle cx="50" cy="53" r="36"/></g><ellipse cx="50" cy="66" rx="19" ry="15" fill="#efd5a2"/><ellipse cx="50" cy="60" rx="8" ry="5"/><circle cx="34" cy="46" r="4"/><circle cx="66" cy="46" r="4"/>'],
+    self:["#80dbc2",'<path fill="#17675e" d="M19 97v-40q0-30 30-34t32 32v42l-16-9-15 9-16-9z"/><rect x="28" y="39" width="44" height="27" rx="13" fill="#d8ffec"/><g fill="#123d46"><ellipse cx="41" cy="52" rx="4" ry="7"/><ellipse cx="59" cy="52" rx="4" ry="7"/></g>']
+  };
+  const [base,shapes]=art[key]||art.self;
+  const pic=svg('<rect width="100" height="100" fill="'+base+'"/>'+shapes);
+  pic.setAttribute("class","portrait");
+  pic.setAttribute("viewBox","0 0 100 100");
+  pic.setAttribute("aria-hidden","true");
+  return pic;
+}
+async function rememberDemoProfile(){
+  const {name,handle,bio,hidden,color,frame,badge,pic,banner}=user(S.me.id);
+  const images={};
+  for(const path of [pic,banner]) {
+    const blob=demoFiles.get(path);
+    if(blob)images[path]="data:"+blob.type+";base64,"+await encode(blob);
+  }
+  store.set("demoProfile",{name,handle,bio,hidden,color,frame,badge,pic,banner,images});
+}
+function enterDemo() {
+  if(!demo){
+    demo=true;prefs=loadPreferences();
+  }
+  online=true;auth=null;
+  const users=["Ты","Лиса","Марк","Соня","Лёша"].map((name,i)=>({
+    id:String(i+1).repeat(12),name,handle:["me","fox","mark","sonya","alex"][i],
+    portrait:["self","fox","bird","cat","bear"][i],
+    color:["#87e6cc","#ffbf82","#75c6ed","#d3a6ff","#ffc56c"][i],rel:i?"friend":"me"
+  }));
+  const {images={},...saved}=store.get("demoProfile",{});
+  Object.assign(users[0],saved);
+  for(const [path,data] of Object.entries(images))try{demoFiles.set(path,dataBlob(data));}catch{}
+  const ids=users.map(x=>x.id),room="g:"+"A".repeat(20),now=Date.now();
+  const groups=[{id:room,kind:"group",members:ids.slice(0,4),owner:ids[0],name:"После девяти",ts:now},
+    {id:"g:"+"B".repeat(20),name:"На выходных",kind:"group",owner:ids[0],members:ids,ts:now-120000}];
+  sampleLog.set(room,[
+    [1,"Ребят, сегодня собираемся?"],
+    [2,"Я за! В девять буду дома."],
+    [0,"С меня музыка. Кто выбирает игру?"],
+    [3,"Давайте в кооп. В прошлый раз так и не прошли финал."],
+    [2,"Сохранение у меня. Буду ждать вас в голосе!"],
+    [0,"Договорились, тогда в 21:15 ✨"]
+  ].map(([i,text],j)=>({channel:room,id:j+1,user_id:ids[i],ts:now-(6-j)*74000,text,
+    extra:j===3?JSON.stringify({reactions:{[ids[0]]:"🔥",[ids[1]]:"🔥"}}):j===4?'{"reply":4}':"{}"})));
+  prefs.channel=room;
+  $("login").classList.add("hidden");$("setup").classList.add("hidden");
+  $("updateBadge").classList.add("hidden");
+  netStatus("Демо · без сети");
+  onMessage({t:"ready",liquid:true,privateChats:true,realtime:false,me:users[0],users,groups,dms:[],presence:{[ids[1]]:{},[ids[2]]:{}}});
+}
+$("demo").onclick=enterDemo;
 function activitySettings(){
  const select=el("select",{onchange:e=>{prefs.camera=e.target.value;savePrefs();}},
    ...[["sd","480p · экономия"],["hd","720p"],["full","1080p"]].map(([value,label])=>el("option",{value,selected:value===(prefs.camera||"sd")},label)));
@@ -2084,7 +2627,7 @@ function syncMini(){
   if(miniOpen&&T)invoke("mini_call",{open:false}).catch(()=>{});
   miniOpen=false;return;
  }
- if(miniOpen)miniBus.postMessage({room:titleOf(S.room)+" · "+roomMembers(S.room).length,muted:prefs.muted,deaf:prefs.deaf});
+ if(miniOpen)miniBus.postMessage({room:titleOf(S.room)+" · "+participants().length,muted:prefs.muted||prefs.deaf,deaf:prefs.deaf});
 }
 miniBus.onmessage=({data})=>{
  if(!S.room||!miniOpen)return;
@@ -2096,6 +2639,7 @@ function previewCall(room){
  if(!permitted(room)||recording||circleStop)return;
  if(voice)leaveRoom(true);
  const v=voice=new Voice({rtc,me:S.me.id});
+ v.setMuted(!!prefs.muted);v.setDeaf(!!prefs.deaf);
  Object.assign(v.settings,prefs.voice);
  v.startCamera=async quality=>{
    const height=quality==="full"?1080:quality==="hd"?720:480;
@@ -2129,8 +2673,9 @@ function videoPanel(){
  if(voice?.camera)add(S.me.id,voice.camera.stream);
  if(joinedVideos)for(const [uid,s] of cams)add(uid,s);
  box.classList.toggle("hidden",!box.childElementCount);
- $("camera").textContent=voice?.camera?"Выключить камеру":"Камера";
- $("viewCams").textContent=joinedVideos?"Скрыть видео":"Смотреть камеры";
+ $("camera").replaceChildren(icon("camera"),voice?.camera?"Выключить камеру":"Камера");
+  $("viewCams").title=joinedVideos?"Скрыть видео":"Смотреть камеры";
+  $("viewCams").setAttribute("aria-label",$("viewCams").title);
 }
 function callUI(){
  syncMini();
@@ -2168,7 +2713,7 @@ $("floating").onclick=async()=>{
   button.onclick=()=>id==="leaveFloat"?leaveRoom():$(id).click();w.document.body.append(button);
  }
  const t=setInterval(()=>{if(!S.room||w.closed){clearInterval(t);w.close();return;}
- label.textContent=titleOf(S.room)+" · "+roomMembers(S.room).length+(prefs.muted?" · микрофон выкл.":" · микрофон вкл.");},400);
+ label.textContent=titleOf(S.room)+" · "+roomMembers(S.room).length+(prefs.muted||prefs.deaf?" · микрофон выкл.":" · микрофон вкл.");},400);
  }catch{toast("Плавающее окно недоступно");}
 };
 function documentPictureAvailable(){return !!window.documentPictureInPicture;}
@@ -2183,7 +2728,7 @@ function musicLevel(){
 setInterval(()=>{if(S.room&&prefs.duck)musicLevel();},5500);
 addEventListener("pagehide",()=>{if(!demo)invoke("duck_music",{active:false}).catch(()=>{});});
 function playFX(m){
- if(prefs.deaf||prefs.muteFX)return;
+ if(!prefs.sounds||prefs.deaf||prefs.muteFX)return;
  if(m.sound&&/^data:audio\/(mpeg|webm|wav|ogg);base64,[A-Za-z0-9+/=]+$/.test(m.sound)){
    const player=new Audio(m.sound);player.volume=Math.min(.55,prefs.soundVol??.5);
    if(prefs.voice.outputId&&player.setSinkId)player.setSinkId(prefs.voice.outputId==="default"?"":prefs.voice.outputId).catch(()=>{});
@@ -2233,7 +2778,7 @@ $("ink").onlostpointercapture=()=>{flushInk();strokes=[];};
 
 let circleStop=null;
 async function recordCircle(){
- if(recording||S.room||circleStop)return toast("Закончи другую запись или звонок");
+ if(recording||S.room||S.joining||circleStop)return toast("Закончи другую запись или звонок");
  const target=S.text,holder=el("video",{class:"circleVideo",muted:true,playsinline:true,autoplay:true});
  const status=note("Разреши доступ к камере и микрофону.");
  const buttons=wrap();sheet("Кружочек",holder,status,buttons);
@@ -2242,7 +2787,7 @@ async function recordCircle(){
  circleStop=()=>{aborted=true;if(rec?.state==="recording")rec.stop();stop();circleStop=null;};
  try{
   stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:480},height:{ideal:480,max:480},frameRate:{max:24}},audio:microphoneChoice()});
-  if(aborted){stop();return;}
+  if(aborted||S.room||S.joining||!online||target!==S.text){stop();return;}
   holder.srcObject=stream;status.textContent="Предпросмотр · запись ещё не идёт.";
   buttons.append(btn("Записать",()=>{
    const chunks=[];let seconds=0;
@@ -2265,12 +2810,40 @@ function microphoneChoice(){
  const v=prefs.voice||{};
  return {deviceId:v.inputId&&v.inputId!=="default"?{ideal:v.inputId}:undefined,noiseSuppression:v.noiseSuppression!==false,echoCancellation:v.echoCancellation!==false};
 }
-const soundNames={msg:"Сообщение",dm:"Личка",join:"Вход",leave:"Выход",watch:"Просмотр"};
-function tune(){
- sheet("Мои звуки",ringControl(),wrap(btn("▶ Входящий",()=>previewChime(true)),btn("▶ Исходящий",()=>previewChime(false))),...Object.entries(soundNames).map(([k,label])=>tile(label,btn("Слушать",()=>sfx(k)),btn("Выбрать",()=>picker("audio/mpeg,audio/ogg,audio/wav,audio/webm",async f=>{
- if(f.size>150000||!/^audio\/(mpeg|ogg|wav|webm)$/.test(f.type))throw Error("До 150 КБ");
- store.set("tone."+k,"data:"+f.type+";base64,"+await encode(f));sfx(k);
- })),btn("Сброс",()=>store.set("tone."+k,null)))));
+const soundNames={msg:"Сообщение",dm:"Уведомление",join:"Подключение",leave:"Отключение",error:"Ошибка",mute:"Микрофон выключен",unmute:"Микрофон включён",watch:"Просмотр экрана"};
+function soundControls(){
+  const pref=(key,label)=>el("label",{class:"check"},el("input",{type:"checkbox",checked:prefs[key]!==false && !!prefs[key],onchange:e=>{
+    prefs[key]=e.target.checked;
+    if(!prefs[key] && (key==="ringtone"||key==="sounds")){
+      ringing?.stop?.();sample?.();stopEffects();
+    }
+    savePrefs();
+  }}),label);
+  const volume=el("output",{},Math.round(prefs.soundVol*100)+"%");
+  return [
+    pref("sounds","Включить звуки приложения и звонков"),
+    el("label",{},wrap("Громкость звуков",volume),el("input",{type:"range",min:0,max:100,value:Math.min(100,Math.round(prefs.soundVol*100)),oninput:e=>{
+      prefs.soundVol=+e.target.value/100;volume.textContent=e.target.value+"%";
+      sample?.setVolume(ringVolume());ringing?.stop?.setVolume(ringVolume());savePrefs();
+    }})),
+    pref("msgSound","Сигнал сообщения"),pref("pttClick","Щелчок клавиши разговора"),
+    demo?note("Уведомления Windows в изолированном демо не отправляются."):toggle("Уведомления Windows","notify"),
+    toggle("Игровой режим · без оповещений о сообщениях","game"),
+    el("h3",{},"Звонки"),pref("ringtone","Рингтон входящего вызова и гудки"),ringControl(),
+    wrap(btn("▶ Входящий",()=>previewChime(true)),btn("▶ Исходящий",()=>previewChime(false)),btn("Остановить",()=>{sample?.();stopEffects();})),
+    el("h3",{},"Сигналы событий"),
+    note("В тестовой версии используются временные звуки Zareg. Можно выбрать свой файл до 150 КБ."),
+    ...Object.entries(soundNames).map(([k,label])=>{
+      const custom=el("span",{class:"grow"},label+(store.get("tone."+k,null)?" · свой":""));
+      const play=btn(icon("play"),()=>{sample?.();stopEffects();sfx(k,true);},"icon");
+      play.setAttribute("aria-label","Прослушать · "+label);
+      return tile(play,custom,btn("Выбрать",()=>picker("audio/mpeg,audio/ogg,audio/wav,audio/webm",async file=>{
+        if(file.size>150000||!/^audio\/(mpeg|ogg|wav|webm)$/.test(file.type))throw Error("Нужен аудиофайл до 150 КБ");
+        store.set("tone."+k,"data:"+file.type+";base64,"+await encode(file));
+        custom.textContent=label+" · свой";sfx(k,true);
+      })),btn("Сброс",()=>{store.set("tone."+k,null);custom.textContent=label;}));
+    })
+  ];
 }
 // One local IndexedDB per Windows profile, rows scoped to account and channel.
 let archiveDB,cacheTimer,cacheEpoch=0;
@@ -2324,12 +2897,22 @@ async function openLibrary(){
 }
 
 appearance();
-invoke("tray_mode",{enabled:!!prefs.tray}).catch(()=>{});
-
-checkUpdate();
-setInterval(checkUpdate, 3 * 3600 * 1000);
-
-// ---------- запуск ----------
-
-applyPttKey();
-resume();
+if(previewOnly){
+  netStatus("Демо · без сети");
+  $("loginForm").querySelector("h1").textContent="Zareg · тестовая версия";
+  $("loginForm").querySelector("p").textContent="Посмотри чаты, настрой профиль и попробуй интерфейс звонка. Данные остаются здесь.";
+  $("loginForm").querySelector("label").remove();
+  $("loginForm").querySelector(".tiny").remove();
+  $("loginForm").querySelector("[type=submit]").remove();
+  $("loginForm").onsubmit=e=>e.preventDefault();
+  $("demo").textContent="Открыть демо";
+  $("demo").className="primary";
+  $("demo").after(btn("Пройти первую настройку",()=>{
+    wizardPreview=true;showSetup();
+  }));
+  showLogin();
+} else {
+  invoke("tray_mode",{enabled:!!prefs.tray}).catch(()=>{});
+  checkUpdate();setInterval(checkUpdate,3*3600*1000);
+  applyPttKey();resume();
+}

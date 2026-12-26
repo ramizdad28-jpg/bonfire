@@ -8,7 +8,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Zareg", "width": 1280, "height": 800, "minWidth": 960, "minHeight": 600,
+        "title": "Zareg", "width": 1280, "height": 800, "minWidth": 720, "minHeight": 560,
         "resizable": true, "decorations": false, "center": true,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required"
       }

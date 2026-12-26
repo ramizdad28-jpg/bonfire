@@ -13,8 +13,6 @@ try {
     try { await r.fulfill({path:new URL(name,root).pathname}); } catch {await r.abort();}
   });
   const snap=async name=>{
-    const jpg=await page.screenshot({type:'jpeg',quality:68,animations:'disabled'});
-    for(const part of jpg.toString('base64').match(/.{1,8000}/g)) console.log('SHOT before-'+name+' '+part);
     await page.screenshot({path:'evidence/before-'+name+'.png',animations:'disabled'});
   };
   await page.goto('http://127.0.0.1:3100/');

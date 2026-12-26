@@ -49,6 +49,7 @@ export class Voice {
     this.onLevel = onLevel || (() => {});
     this.onConn = onConn || (() => {});
     this.epoch = 0;
+    this.outputTail = Promise.resolve();
     this.inputTail = Promise.resolve();
     this.pendingCaptures = new Set();
     this.retryPulls = new Map();
@@ -115,7 +116,7 @@ export class Voice {
       track.enabled = false; // remain silent until ownership and gate are settled
       track.onended = () => {
         if (this.mic?.track !== track && this.test?.track !== track) return;
-        this.setInput("default").then(() => this.onDeviceLost?.(true))
+        this.setInput("default", track).then(changed => { if (changed) this.onDeviceLost?.(true); })
           .catch(() => this.onDeviceLost?.(false));
       };
       return { track, probe, inputId };
@@ -137,10 +138,22 @@ export class Voice {
     return this.ctx;
   }
 
-  async applyOutput() {
-    if (!this.ctx?.setSinkId) return;
-    try { await this.ctx.setSinkId(this.settings.outputId === "default" ? "" : this.settings.outputId); }
-    catch { this.settings.outputId = "default"; try { await this.ctx.setSinkId(""); } catch {} }
+  applyOutput(deviceId = this.settings.outputId) {
+    const ctx = this.ctx;
+    const commit = async () => {
+      if (ctx !== this.ctx) return;
+      let selected = deviceId || "default";
+      if (ctx?.setSinkId) {
+        try { await ctx.setSinkId(selected === "default" ? "" : selected); }
+        catch {
+          selected = "default";
+          try { await ctx.setSinkId(""); } catch {}
+        }
+      }
+      if (ctx === this.ctx) this.settings.outputId = selected;
+      return selected;
+    };
+    return this.outputTail = this.outputTail.then(commit,commit);
   }
 
   watchMic(probe) {
@@ -183,12 +196,13 @@ export class Voice {
   }
 
   // Смена микрофона на лету: новая дорожка подменяется без переподключения.
-  setInput(deviceId) {
+  setInput(deviceId, endedTrack) {
     const epoch = this.epoch;
     const change = async () => {
       if (epoch !== this.epoch) return;
       const slot = this.mic ? "mic" : "test";
       const old = this[slot];
+      if (endedTrack && old?.track !== endedTrack) return false;
       if (!old) {
         this.settings.inputId = deviceId || "default";
         return;
@@ -211,6 +225,7 @@ export class Voice {
         this.vadUntil = 0;
         this.applyGate();
         this.releaseMic(old);
+        return true;
       } finally {
         if (this.pendingMic === next) this.pendingMic = null;
         if (this[slot] !== next) this.releaseMic(next);
@@ -222,8 +237,7 @@ export class Voice {
   }
 
   async setOutput(deviceId) {
-    this.settings.outputId = deviceId || "default";
-    await this.applyOutput();
+    return this.applyOutput(deviceId || "default");
   }
 
   async reapplyProcessing() {
@@ -256,6 +270,8 @@ export class Voice {
   // ---------- звонок ----------
 
   async join(relayOnly=false) {
+    if (this.pc || this.mic || this.joining) throw Error("Звонок уже начат");
+    this.joining = true;
     this.stopTest();
     const epoch = this.epoch;
     const current = () => { if (epoch !== this.epoch) throw Error("Звонок завершён"); };
@@ -305,7 +321,10 @@ export class Voice {
       current();
       this.startMeters();
       return { session: this.session, tracks: this.myTracks() };
-    });
+    }).catch(error => {
+      if (epoch === this.epoch) this.leave();
+      throw error;
+    }).finally(() => { if (epoch === this.epoch) this.joining = false; });
   }
 
   myTracks() {
@@ -328,6 +347,8 @@ export class Voice {
   }
 
   leave() {
+    this.joining = this.pttDown = this.vadOpen = false;
+    this.vadUntil = 0;
     ++this.epoch;
     this.releaseMic(this.pendingMic);
     this.pendingMic = null;
@@ -361,18 +382,20 @@ export class Voice {
     const rec={userId,role:track.role,kind:track.kind,mid:null,pending:true};
     this.pulled.set(key,rec);
     return this.queue(async () => {
-      if (!this.pc || this.pulled.get(key)!==rec) return;
+      const pc = this.pc;
+      if (!pc || this.pulled.get(key)!==rec) return;
       const res = await this.rtc("pull", { tracks: [{ location: "remote", sessionId, trackName: track.name }] });
       const t = res.tracks?.[0];
       if (!t || t.errorCode || t.mid==null) throw new Error(t?.errorDescription || "дорожка недоступна");
-      if(!this.pc)return;
+      if (this.pc !== pc) return;
       rec.mid=String(t.mid);
       if(this.pulled.get(key)===rec)this.byMid.set(rec.mid,key);
       if (res.requiresImmediateRenegotiation) {
-        await this.pc.setRemoteDescription(res.sessionDescription);
-        const answer = await this.pc.createAnswer();
-        await this.pc.setLocalDescription(answer);
-        await this.rtc("renegotiate", { sessionDescription: { type: "answer", sdp: this.pc.localDescription.sdp } });
+        await pc.setRemoteDescription(res.sessionDescription);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        if (this.pc !== pc) return;
+        await this.rtc("renegotiate", { sessionDescription: { type: "answer", sdp: pc.localDescription.sdp } });
       }
       rec.pending = false;
       if (rec.track && this.pulled.get(key)===rec) this.attach(key);
@@ -444,15 +467,24 @@ export class Voice {
   }
 
   async closeMids(mids) {
-    const trs = this.pc.getTransceivers().filter((t) => mids.includes(t.mid));
+    const pc = this.pc;
+    const trs = pc.getTransceivers().filter((t) => mids.includes(t.mid));
     trs.forEach((t) => { try { t.stop(); } catch {} });
-    await localOffer(this.pc);
-    const res = await this.rtc("close", {
-      tracks: mids.map((mid) => ({ mid })),
-      sessionDescription: { type: "offer", sdp: this.pc.localDescription.sdp },
-      force: false,
-    });
-    if (res.sessionDescription) await this.pc.setRemoteDescription(res.sessionDescription);
+    await localOffer(pc);
+    if (this.pc !== pc) return;
+    try {
+      const res = await this.rtc("close", {
+        tracks: mids.map((mid) => ({ mid })),
+        sessionDescription: { type: "offer", sdp: pc.localDescription.sdp },
+        force: false,
+      });
+      if (res.sessionDescription && this.pc === pc) await pc.setRemoteDescription(res.sessionDescription);
+    } catch (error) {
+      if (this.pc === pc && pc.signalingState === "have-local-offer") {
+        await pc.setLocalDescription({type:"rollback"}).catch(()=>{});
+      }
+      throw error;
+    }
   }
 
   // Привести подписки к нужному набору: { key: { userId, sessionId, track } }.
