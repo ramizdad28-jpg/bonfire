@@ -1,6 +1,6 @@
 # Звуки Zareg для ElevenLabs Sound Effects
 
-Девять отдельных файлов. Сначала можно сделать только входящий вызов. Для обоих входящих включи Loop, для остальных сигналов выключи. Выбери v3, оставь влияние промта 30% и отключи автоматическое изменение текста. Если точной длительности нет, для рингтона подойдёт 5 секунд, для коротких звуков — ближайшая доступная.
+Девять отдельных файлов. Сначала можно сделать только входящий вызов. Для обоих входящих включи Loop, для остальных сигналов выключи. Выбери v3 и отключи автоматическое изменение текста. Оставь влияние промта 30%. Для новогоднего рингтона достаточно одной фразы на 5 секунд. В приложении три повтора образуют цикл длиной 15 секунд. Если точной длительности нет, для обычного рингтона подойдёт 5 секунд, для коротких звуков — ближайшая доступная.
 
 Сохрани по одному понравившемуся варианту в WAV или MP3. Имена ниже помогут различить события. Подойдёт один ZIP из аудиофайлов. Никаких токенов, файлов аккаунта, ссылок на оплату или ключей передавать не нужно.
 
@@ -10,10 +10,12 @@
 Original incoming call sound for a calm voice chat app. Two softly pulsing frosted-glass blooms with a warm rounded core, a breath of silence, then a smaller answering pulse. Finish with a long quiet gap before the next cycle. Seamless loop, silent edges, clear on small speakers. Non-musical sound design, no melody, no recognizable ringtone, no voice, no background ambience.
 ```
 
-## incoming-winter.wav — новогодний вызов, 4,5 с, Loop включён
+## incoming-winter.wav — новогодний вызов, 5 с, Loop включён
+
+Можно взять и уже готовый файл. Если получилась длинная композиция, для рингтона подойдёт самый удачный короткий мотив с тихим промежутком после него.
 
 ```text
-Original winter holiday incoming call sound for a calm voice chat app. Two warm frosted-glass pulses with a very light shimmer of tiny sleigh bells, then a soft answering sparkle like snow settling. Intimate, cozy, festive and clear on small speakers. Leave a long quiet pause before the loop repeats, with silent edges and no cut-off tail. Seamless loop. Non-musical sound design, no melody, no familiar holiday tune, no voice, no background ambience, no sharp high frequencies.
+Incoming phone ringtone. One short, catchy four-note call on a soft celesta, with a tiny silver bell accent on the last note. Cheerful, warm, winter holiday feel. The four notes take 2 seconds. Let them fade, then leave 2 full seconds of silence. One single motif only. Clean, close, clear on a phone speaker. No backing music, no chords, no beat, no intro, no variations, no continuous jingling. Original tune.
 ```
 
 ## msg.wav — сообщение, 0,5 с

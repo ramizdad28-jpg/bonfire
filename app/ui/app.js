@@ -48,7 +48,7 @@ function loadPreferences() {
     showGame:!demo, pttCode:"KeyV", pttVk:0x56, pttLabel:"V", channel:null, quality:"detail", status:"",
     ringtone:true, winterRing:true, sounds:true, soundVol:.8, pttClick:false, msgSound:true
   }, saved, { voice: saved.voice || {}, volumes: saved.volumes || {},
-    soundVol:Math.max(0,Math.min(1,Number(saved.soundVol??.8))) });
+    soundVol:Number.isFinite(+saved.soundVol)?Math.max(0,Math.min(1.5,Number(saved.soundVol??.8))):.8 });
 }
 let prefs = loadPreferences();
 function activityFor(uid) {
@@ -184,7 +184,7 @@ async function sfx(kind,preview=false) {
   const custom=store.get("tone."+kind,null);
   try {
     const ctx = await sfxContext();
-    const level=Math.min(1,Math.max(0,prefs.soundVol))*(S.room ? .42 : .86);
+    const level=Math.min(S.room?1:1.5,Math.max(0,prefs.soundVol))*(S.room ? .42 : .86);
     if(custom?.startsWith("data:audio/") || ["msg","dm","join","leave","error","mute","unmute"].includes(kind)){
       const path="cues/"+kind+".wav";
       const file=()=>custom?dataBlob(custom).arrayBuffer():globalThis.zaregWav?.[path]?
@@ -273,7 +273,7 @@ function ring(room,caller){
   $("ringDismiss").textContent=incoming?"Отклонить":"Отменить";
   $("ringBox").classList.remove("hidden");
   sample?.();
-  if(prefs.sounds!==false && prefs.ringtone && !prefs.deaf)try{item.stop=playChime(incoming,30);}catch{}
+  if(prefs.sounds!==false && prefs.soundVol!==0 && prefs.ringtone && !prefs.deaf)try{item.stop=playChime(incoming,30);}catch{}
   item.timer=setTimeout(()=>{
     if(ringing!==item)return;
     endRing();
@@ -682,20 +682,23 @@ function onMessage(m) {
         }
       }
       if(!prefs.voice.mode)prefs.voice.mode=m.me?.handle&&!demo?"ptt":"vad";applyPttKey();
+      if(!demo&&typeof m.profileText==="string")prefs.status=m.profileText;
       S.cardGuard=!!m.cardGuard;S.writeReceipt=!!m.writeReceipt;
       S.liquid=!!m.liquid; S.me = m.me; S.realtime = m.realtime;
       S.users = new Map(m.users.map((u) => [u.id, u]));
       S.privateChats=m.privateChats===true; S.channels=m.groups||[]; S.presence=m.presence; S.more.clear(); S.typing.clear(); S.unread.clear();
       S.dms = new Map((m.dms || []).map((d) => [d.channel, d.ts]));
-      S.text = permitted(prefs.channel) ? prefs.channel : null;appearance();
+      S.text = permitted(previousChannel)?previousChannel:permitted(prefs.channel)?prefs.channel:null;
+      if(S.text)prefs.channel=S.text;appearance();
       S.msgs.clear(); recentEvents.clear(); clearHistoryRequests();
-      writes.retain(S.me.id,permitted);
+      writes.retain(S.me.id,permitted);pruneCompositions();
       if(!S.text || S.text!==previousChannel){
         compose=null; $("composeHint").classList.add("hidden");
         $("msgInput").value=local().drafts?.[S.text]||"";
       }
       if(S.text) requestHistory(S.text);
       if(!S.privateChats) $("serverName").textContent="· Пока работает только личка";
+      if(!demo&&typeof m.profileText==="string")savePrefs();
       lastGame=null;updateGame();
       if (!S.me.handle) { showSetup(); break; }
       $("setup").classList.add("hidden"); $("main").classList.remove("hidden");
@@ -703,6 +706,13 @@ function onMessage(m) {
       if (S.rejoin) { const r = S.rejoin; S.rejoin = null; if(permitted(r))joinRoom(r,true); }
       break;
     }
+    case "own_status":
+      if(typeof m.profileText==="string" && !demo && m.profileText!==prefs.status){
+        prefs.status=m.profileText;
+        savePrefs();
+        if(settingsOpen&&settingsTab==="profile")toast("Статус изменён в другом окне. Открой профиль заново.",6000);
+      }
+      break;
     case "card_conflict": {
       const problem="Профиль изменён в другом окне. Открой его заново и проверь видимость перед сохранением.";
       if(profilePending?.kind==="card")profilePending.reject(Error(problem));
@@ -761,10 +771,14 @@ function onMessage(m) {
     case "history": {
       receipts(m.channel,m.seen||[]);
       if(!permitted(m.channel))break;
+      const reviewing=histories.get(m.channel)?.review;
       endHistory(m.channel);
       const cur = S.msgs.get(m.channel) || [];
-      const ids = new Set(cur.map((x) => x.id));
-      S.msgs.set(m.channel, [...m.messages.filter((x) => !ids.has(x.id)), ...cur].sort((a, b) => a.id - b.id));
+      const rows=new Map(cur.map(row=>[row.id,row]));
+      // A review is an explicit refresh, including edits to cached rows.
+      for(const row of m.messages)if(reviewing||!rows.has(row.id))rows.set(row.id,row);
+      S.msgs.set(m.channel,[...rows.values()].sort((a,b)=>a.id-b.id));
+      if(reviewing && S.text===m.channel)toast("История обновлена. Сверь сообщения перед повторной отправкой.");
       S.more.set(m.channel, m.more);
       renderChannels();
       if (m.channel === S.text) renderMessages(cur.length === 0 ? "bottom" : "keep");
@@ -1124,7 +1138,7 @@ const group = id => S.channels.find(c=>c.id===id);
 const permitted = id => isDm(id) ? friends().some(u=>dmWith(u.id)===id) : !!group(id);
 const titleOf = id => isDm(id) ? user(dmOther(id)).name : group(id)?.name;
 function reconcile() {
-  writes.retain(S.me?.id,permitted);
+  writes.retain(S.me?.id,permitted);pruneCompositions();
   if(ringing&&!permitted(ringing.room))endRing();
   for (const map of [S.dms,S.msgs,S.unread,S.more]) for (const id of map.keys()) if (!permitted(id)) map.delete(id);
   if (S.room && !permitted(S.room)) leaveRoom(true);
@@ -1186,15 +1200,35 @@ function endHistory(id){
 function clearHistoryRequests(){
   for(const id of histories.keys()) endHistory(id);
 }
-function requestHistory(id){
-  if (!permitted(id) || histories.get(id)?.pending) return;
-  if (!online) { histories.set(id,{pending:false}); return; }
-  const timer=setTimeout(()=>{
-    histories.set(id,{pending:false});
-    if (S.text===id) renderMessages("keep");
-  },12000);
-  histories.set(id,{pending:true,timer});
-  send({t:"history",channel:id});
+function requestHistory(id,review=false){
+  if(!permitted(id))return;
+  const prev=histories.get(id);
+  if(prev?.pending){
+    if(review)prev.review=true;
+    return;
+  }
+  const pending={pending:true,review};
+  const fail=()=>{
+    if(histories.get(id)!==pending)return;
+    pending.pending=false;
+    if(S.text===id){
+      if(pending.review)toast("История не обновилась. Проверь связь и повтори сверку.",6000);
+      renderMessages("keep");
+    }
+  };
+  histories.set(id,pending);
+  if(!online)return fail();
+  pending.timer=setTimeout(fail,12000);
+  if(!send({t:"history",channel:id})){clearTimeout(pending.timer);fail();}
+}
+function checkHistory(item){
+  if(!permitted(item.channel)||!writes.entries.has(item.ref))return;
+  if(!online)return toast("Дождись подключения. Сообщение могло дойти до сервера.");
+  closeModal();
+  openText(item.channel);
+  toast("Обновляем историю…");
+  requestHistory(item.channel,true);
+  renderMessages("bottom");
 }
 function groupImage(g) {
   const box=el("span",{class:"groupPic"});
@@ -1480,7 +1514,19 @@ function lightbox(src) {
 
 function openText(id) {
   closeActions();
-  if(!permitted(id))return; toggleFriends(false); if(S.text!==id){discardRec();cancelCompose();draft();$("msgInput").value=local().drafts?.[id]||"";}
+  if(!permitted(id))return;
+  toggleFriends(false);
+  if(S.text!==id){
+    discardRec();
+    pauseComposition();
+    $("msgInput").value=local().drafts?.[id]||"";
+    const saved=pausedCompositions.get(id);
+    if(saved && saved.uid===S.me.id){
+      pausedCompositions.delete(id);
+      prep(saved.context.kind,saved.context.m);
+      $("msgInput").value=saved.text;
+    }
+  }
   S.text = id;appearance();const panel=document.querySelector(".chat");panel.classList.remove("switch");void panel.offsetWidth;panel.classList.add("switch");
   prefs.channel = id; savePrefs();
   S.unread.delete(id);
@@ -1725,8 +1771,8 @@ function voiceControls(body) {
   if(probe)Object.assign(probe.settings,v);
   const current=()=>settingsOpen && settingsTab==="voice" && (session?voice===session:testVoice===probe&&!voice);
   const save=()=>{prefs.voice={...v};savePrefs();renderMe();renderVoiceBar();};
-  const inSel=el("select",{id:"audioInput","aria-label":"Микрофон",disabled:S.joining});
-  const outSel=el("select",{id:"audioOutput","aria-label":"Вывод звука"});
+  const inSel=el("select",{id:"audioInput","aria-label":"Микрофон",disabled:S.joining},el("option",{value:"default"},"Ищем микрофоны…"));
+  const outSel=el("select",{id:"audioOutput","aria-label":"Вывод звука"},el("option",{value:"default"},"Ищем устройства…"));
   const micHelp=el("p",{class:"muted small",id:"micHelp",role:"status"},
     session?(demo?"Тест звонка без передачи. Выйди из него для локальной проверки.":"Шкала показывает уровень текущего входа. Для сброса доступа выйди из звонка."):"Тест начнётся только по кнопке. Звук остаётся на устройстве.");
   const resetMic=btn("Сбросить разрешение на микрофон",()=>T?checkMic(true):openGuide(2));
@@ -1734,7 +1780,7 @@ function voiceControls(body) {
   const testBtn=btn("Проверить микрофон",()=>checkMic(false),"primary");
   testBtn.id="testMic";testBtn.disabled=!!(session||S.joining);
   const opt=(list,cur)=>[
-    el("option",{value:"default"},"Как в Windows"),
+    el("option",{value:"default"},T?"Как в Windows":"Системное устройство"),
     ...list.filter(d=>d.deviceId && !["default","communications"].includes(d.deviceId))
       .map((d,i)=>el("option",{value:d.deviceId,selected:d.deviceId===cur},d.label||"Устройство "+(i+1))),
     ...(cur!=="default" && !list.some(d=>d.deviceId===cur)?[el("option",{value:cur,selected:true},"Сохранённое устройство · нет доступа")]:[])
@@ -1905,7 +1951,7 @@ function setLocal(k,v){
   catch{unsaved.set(localKey(),obj);toast("Не хватает места. Последние изменения не сохранятся на устройстве.",6000);}
 }
 function clearLogin(){
-  writes.retain(null);cancelCompose();
+  writes.retain(null);pausedCompositions.clear();cancelCompose();
   auth=null;
   try {
     localStorage.removeItem(storageKey("auth"));
@@ -2110,7 +2156,8 @@ function profileControls(){
   const u=user(S.me.id);
   const name=el("input",{id:"editName",value:u.name,maxlength:24,autocomplete:"off"});
   const handle=el("input",{id:"editHandle",value:u.handle||"",maxlength:20,spellcheck:"false",autocomplete:"off"});
-  const status=el("input",{id:"editStatus",value:prefs.status||"",maxlength:60,placeholder:"Например, «Освобожусь после девяти»"});
+  const initialStatus=prefs.status||"";
+  const status=el("input",{id:"editStatus",value:initialStatus,maxlength:60,placeholder:"Например, «Освобожусь после девяти»"});
   const bio=el("textarea",{id:"editBio",rows:2,placeholder:"Расскажи о себе",maxlength:160},u.bio||"");
   const color=el("input",{type:"color",id:"editColor",value:validColor(u.color,"#77efce")});
   const hidden=el("input",{type:"checkbox",id:"editHidden",checked:!!u.hidden});
@@ -2155,6 +2202,8 @@ function profileControls(){
     const account=auth, current=()=>stage.isConnected && account===auth && u.id===S.me?.id && online;
     try{
       const checkCurrent=()=>{
+        if((prefs.status||"")!==initialStatus && status.value.trim()!==initialStatus)
+          throw Error("Статус уже изменился в другом окне. Открой профиль заново.");
         const latest=user(u.id);
         if(["frame","badge","pic","banner","bio","color","hidden"].some(k=>(u[k]||"")!==(latest[k]||"")))
           throw Error("Профиль изменён в другом окне. Открой его заново, чтобы сохранить актуальные настройки видимости.");
@@ -2179,10 +2228,11 @@ function profileControls(){
       if(!demo)card.expected=cardSnapshot(u);
       if(hasCardChanges){checkCurrent();await submitProfile(card);}
       if(!current())return;
-      prefs.status=status.value.trim();
+      const changedStatus=status.value.trim()!==initialStatus;
+      if(changedStatus)prefs.status=status.value.trim();
       if(demo)await rememberDemoProfile();
       if(!savePrefs())return;
-      const sent=await updateGame();
+      const sent=await updateGame(changedStatus);
       if(!stage.isConnected || auth!==account)return;
       renderAll();closeModal();
       toast(demo?"Изменения сохранены в демо":sent?"Профиль сохранён":"Статус сохранён здесь. Передадим его при подключении.");
@@ -2280,6 +2330,21 @@ function rich(text){
  }
  return f;
 }
+// Pending edits/reply targets live only in this window. A separate plain
+// draft may exist under an edit. Do not copy edits into persistent drafts.
+const pausedCompositions=new Map();
+function pruneCompositions(){
+ for(const [channel,item] of pausedCompositions){
+   if(item.uid!==S.me?.id||!permitted(channel))pausedCompositions.delete(channel);
+ }
+}
+function pauseComposition(){
+ if(compose && S.text && S.me)pausedCompositions.set(S.text,{
+   uid:S.me.id,context:compose,text:$("msgInput").value
+ });
+ draft();
+ cancelCompose();
+}
 function draft(){
  if(!S.text||!S.me||compose?.kind==="edit")return;
  const drafts=local().drafts||{};drafts[S.text]=$("msgInput").value;setLocal("drafts",drafts);
@@ -2290,6 +2355,10 @@ function cancelCompose(){
 }
 function prep(kind,m){
  if(recording)return toast("Закончи запись");
+ if(compose?.kind==="edit" && $("msgInput").value!==compose.m.text){
+   if(compose.m.id===m.id&&kind==="edit")return $("msgInput").focus();
+   if(!confirm("Заменить текущую правку? Введённый текст пропадёт."))return;
+ }
  closeModal();cancelCompose();compose={kind,m};
  if(kind==="edit")$("msgInput").value=m.text;
  $("composeHint").replaceChildren(el("span",{class:"clip grow"},(kind==="edit"?"Правка · ":"Ответ · ")+iconText(m)),btn("✕",cancelCompose));
@@ -2309,7 +2378,7 @@ function restoreWrite(item){
  if(!writes.entries.has(item.ref)||item.uid!==S.me?.id||!permitted(item.channel))return;
  const chat=item.channel, edit=!!item.editId;
  const current=chat===S.text?$("msgInput").value:local().drafts?.[chat];
- if(compose || (!edit && current && current!==item.text))
+ if((chat===S.text?compose:pausedCompositions.has(chat)) || (!edit && current && current!==item.text))
    return toast("В поле уже есть черновик или правка. Заверши его до возврата текста.",6000);
  closeModal();openText(chat);
  if(item.context)prep(item.context.kind,item.context.m);
@@ -2320,11 +2389,11 @@ function restoreWrite(item){
 function reviewItems(items){
  return items.map(item=>{
    const name=item.editId?"Правка":item.image?"Вложение":item.context?"Ответ":"Сообщение";
-   return tile(el("strong",{},(titleOf(item.channel)||"Чат")+" · "+name),
+   return tile(el("strong",{},(titleOf(item.channel)||"Чат")+" · "+name+" · "+new Date(item.sentAt).toLocaleTimeString("ru-RU")),
      item.text?el("div",{class:"reviewText"},item.text):null,
-     item.image?note("Вложение нужно выбрать заново."):null,
+     item.image?note((item.file?item.file+" · ":"")+"Вложение нужно выбрать заново."):null,
      item.complex?note("Восстановится только текст. Опрос или встречу нужно создать заново."):null,
-     wrap(btn("Открыть чат",()=>{closeModal();openText(item.channel);}),
+     wrap(btn("Сверить с чатом",()=>checkHistory(item)),
        item.text?btn("Вернуть в поле",()=>restoreWrite(item)):null,
        btn("Убрать из списка",()=>writes.finish(item.ref))));
  });
@@ -2335,25 +2404,27 @@ $("reviewDelivery").onclick=()=>{
    note("Сервер мог получить сообщение. Сверься с чатом перед повторной отправкой. Эти копии хранятся до закрытия приложения или выхода из аккаунта."),
    el("div",{id:"deliveryReview"},...reviewItems(writes.review())));
 };
-function post(payload){
+function post(payload,context=compose,consume=true){
  if(recording)return toast("Закончи запись");
  if(!online||!permitted(S.text))return toast("Чат пока недоступен");
- if(compose&&!networkRequired())return;
- const edit=compose?.kind==="edit";
+ if(context&&!networkRequired())return;
+ const edit=context?.kind==="edit";
  if(edit&&(payload.image||payload.sticker))return toast("Закончи правку сообщения");
- const request=edit?{t:"change",action:"edit",id:compose.m.id,text:payload.text}:
-    {t:"send",channel:S.text,reply:compose?.m.id,...payload};
+ const request=edit?{t:"change",action:"edit",id:context.m.id,text:payload.text}:
+    {t:"send",channel:S.text,reply:context?.m.id,...payload};
  const ref=crypto.randomUUID();
  if(!demo){
    if(writes.entries.size>=100)return toast("Есть неподтверждённые сообщения. Проверь отправку и повтори.");
    if(S.writeReceipt)request.ref=ref;
    writes.begin(ref,{uid:S.me.id,channel:S.text,text:payload.text||"",image:payload.image,
-     complex:!!(payload.options||payload.lobby),context:compose,editId:edit?compose.m.id:null,receipts:S.writeReceipt});
+     sentAt:Date.now(),file:payload.file,complex:!!(payload.options||payload.lobby),
+     context,editId:edit?context.m.id:null,receipts:S.writeReceipt});
  }
  if(!send(request)){
    writes.finish(ref);
    return toast(edit?"Связь прервалась. Правка не отправлена.":"Сообщение не отправлено. Текст остался в поле ввода.");
  }
+ if(!consume||compose!==context)return true;
  cancelCompose();
  // Preserve a draft under an edit, or text typed while an attachment uploaded.
  if(!edit&&$("msgInput").value===payload.text){$("msgInput").value="";draft();}
@@ -2478,21 +2549,29 @@ async function uploadAsset(b){
  const data=await r.json();if(!r.ok||!data.url)throw Error(data.error||"Не удалось отправить");
  return data.url;
 }
-async function sendFile(file,sticker=false,target=S.text,circle=false){
+async function sendFile(file,sticker=false,target=S.text,circle=false,
+  caption={text:$("msgInput").value,context:compose}){
  if(recording)return toast("Закончи запись");
  if(!file||!permitted(target)||target!==S.text||!online)return;
  if(!S.liquid&&(!file.type.startsWith("image/")||file.size>8*1024*1024))return toast("Нужен сервер 1.0.0");
- const text=$("msgInput").value,account=auth;
+ if(caption?.context?.kind==="edit")return toast("Закончи правку сообщения");
+ const text=caption?.text||"",account=auth;
  toast("Загружаю…",15000);
  try{
  const image=await uploadAsset(await shrink(file,1920));
  if(account!==auth||S.text!==target||!online)throw Error("Чат сменился или пропала связь");
- if(post({image,text,sticker,circle,file:file.name||""}))$("toast").classList.add("hidden");
+ const sent=post({image,text,sticker,circle,file:file.name||""},caption?.context||null,!!caption);
+ if(sent)$("toast").classList.add("hidden");
+ return sent;
  }catch(e){toast(String(e),6000);}
 }
 async function sendFiles(files){
- const id=S.text;
- for(const f of [...files].slice(0,10))await sendFile(f,false,id);
+ const id=S.text,account=auth,caption={text:$("msgInput").value,context:compose};
+ // Snapshot once. The next message typed during a long upload is never a
+ // caption, and changing reply target must not redirect an in-flight batch.
+ for(const [i,f] of [...files].slice(0,10).entries()){
+   if(account!==auth||id!==S.text||!await sendFile(f,false,id,false,i===0?caption:null))break;
+ }
 }
 function clearMedia(){
  for(const p of mediaCache.values())p.then(m=>URL.revokeObjectURL(m.url)).catch(()=>{});
@@ -2709,15 +2788,15 @@ function activitySettings(){
  btn("Проверить сеть",diagnose),btn("Копия переписки",openLibrary));
 }
 let currentGame="",lastGame=null;
-async function updateGame(){
+async function updateGame(setProfileText=false){
  if(!online||demo||!S.me?.handle)return false;
  const socket=ws,uid=S.me.id;
  const game=prefs.showGame!==false?await invoke("playing").catch(()=>null):null;
  if(!online||demo||socket!==ws||S.me?.id!==uid)return false;
  currentGame=prefs.showGame===false?"":game||"";
  const value=[prefs.looking?"Ищу компанию":"",currentGame?"🎮 "+currentGame:"",prefs.status].filter(Boolean).join(" · ").slice(0,60).replace(/[\uD800-\uDBFF]$/,"");
- if(lastGame===value)return true;
- if(!send({t:"status",status:value}))return false;
+ if(lastGame===value&&!setProfileText)return true;
+ if(!send({t:"status",status:value,profileText:prefs.status||"",setProfileText}))return false;
  lastGame=value;
  return true;
 }
@@ -3028,16 +3107,18 @@ function soundControls(){
   const updateSeason=()=>{
     const active=prefs.winterRing!==false&&winterSeason();
     season.textContent=(!prefs.sounds||!prefs.ringtone||prefs.deaf||!prefs.soundVol?"Звонок без звука":
-      active?"Сейчас звучит новогодний рингтон":"Сейчас звучит обычный рингтон")+
-      ". Даты включительно, по местному времени. С 21 января вернётся обычный звук.";
+      active?"Для следующего вызова — новогодний рингтон":"Для следующего вызова — обычный рингтон")+
+      (prefs.winterRing!==false?". Даты включительно, по местному времени. С 21 января — обычный рингтон.":". Сезонная смена выключена.");
     season.classList.toggle("inSeason",active);
   };
   seasonal.addEventListener("change",()=>{sample?.();updateSeason();});
+  const seasonTimer=setInterval(updateSeason,60000);
+  settingsCleanup=()=>clearInterval(seasonTimer);
   updateSeason();
   const volume=el("output",{},Math.round(prefs.soundVol*100)+"%");
   return [
     pref("sounds","Включить звуки приложения и звонков"),
-    el("label",{},wrap("Громкость звуков",volume),el("input",{type:"range",min:0,max:100,value:Math.min(100,Math.round(prefs.soundVol*100)),oninput:e=>{
+    el("label",{},wrap("Громкость звуков",volume),el("input",{type:"range",min:0,max:150,value:Math.min(150,Math.round(prefs.soundVol*100)),oninput:e=>{
       prefs.soundVol=+e.target.value/100;volume.textContent=e.target.value+"%";updateSeason();
       sample?.setVolume(ringVolume());ringing?.stop?.setVolume(ringVolume());savePrefs();
     }})),
@@ -3046,7 +3127,7 @@ function soundControls(){
     toggle("Игровой режим · без оповещений о сообщениях","game"),
     el("h3",{},"Звонки"),pref("ringtone","Рингтон входящего вызова и гудки"),ringControl(),
     el("div",{class:"seasonCard"},seasonal,season,
-      wrap(btn("▶ Входящий",()=>previewChime(true)),btn("▶ Новогодний",()=>previewChime(true,true)),
+      wrap(btn("▶ Обычный",()=>previewChime(true)),btn("▶ Новогодний",()=>previewChime(true,true)),
         btn("▶ Исходящий",()=>previewChime(false)),btn("Остановить",()=>{sample?.();stopEffects();})),
       note("Оба входящих сигнала временные. Новогодний основан на рингтоне Zareg 1.0.")),
     el("h3",{},"Сигналы событий"),

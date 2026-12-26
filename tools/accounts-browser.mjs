@@ -158,6 +158,9 @@ try{
   assert.equal(await A.locator("#deliveryReview .tile").count(),2);
   assert.equal(sql.exec("SELECT COUNT(*) c FROM messages WHERE text IN (?,?)","Первая без ответа","Вторая в очереди").one().c,0);
   await A.screenshot({path:"evidence/test-check-delivery.png"});
+  sql.exec("UPDATE messages SET text='Обновлено во второй сессии' WHERE channel=? AND text='Правка после разрыва'",ch);
+  await choose(A,"Сверить с чатом");await read(A,"Обновлено во второй сессии");
+  await A.click("#reviewDelivery");
   await A.locator("#deliveryReview .tile").first().getByText("Вернуть в поле").click();
   assert.equal(await A.inputValue("#msgInput"),"Первая без ответа");
   await A.click("#reviewDelivery");await choose(A,"Вернуть в поле");
@@ -167,7 +170,38 @@ try{
   assert.equal(await A.inputValue("#msgInput"),"Вторая в очереди");
   await A.press("#msgInput","Enter");await read(B,"Вторая в очереди");
   assert.equal(sql.exec("SELECT COUNT(*) c FROM messages WHERE text IN (?,?)","Первая без ответа","Вторая в очереди").one().c,2);
-  console.log("PASS failed HTTPS queue retained two writes, no automatic replay, manual check and no draft overwrite");
+  console.log("PASS failed HTTPS queue retained two writes, no automatic replay, refreshed history and no draft overwrite");
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  let uploads=0;
+  hub.env.MEDIA.head=async()=>({customMetadata:{by:a.id}});
+  await A.route("**/api/upload",async route=>{
+    uploads++;
+    if(uploads===1){started.resolve();await release.promise;}
+    return route.fulfill({status:200,json:{url:"/media/"+String(uploads).repeat(24)+".bin"}});
+  });
+  const replyTo=async t=>{
+    await A.locator(".msg.own").filter({hasText:t}).last().click({button:"right"});
+    await A.locator("#actionPop").getByText("Ответить",{exact:true}).click();
+  };
+  await replyTo("Первая без ответа");
+  await A.fill("#msgInput","Подпись к файлу");
+  await A.setInputFiles("#fileInput",["one.bin","two.bin"].map(name=>({name,mimeType:"application/octet-stream",buffer:Buffer.from(name)})));
+  await Promise.race([started.promise,A.waitForTimeout(6000).then(()=>{throw Error("upload never started");})]);
+  await replyTo("Вторая в очереди");
+  await A.fill("#msgInput","Отдельное личное сообщение");
+  release.resolve();
+  await B.getByText("two.bin",{exact:false}).first().waitFor();
+  const batch=sql.exec("SELECT * FROM messages WHERE image IS NOT NULL ORDER BY id").toArray();
+  assert.equal(batch.length,2);
+  assert.equal(batch[0].text,"Подпись к файлу");assert.equal(batch[1].text,"");
+  const original=sql.exec("SELECT id FROM messages WHERE text='Первая без ответа'").one();
+  assert.equal(JSON.parse(batch[0].extra).reply,original.id);
+  assert.equal(JSON.parse(batch[1].extra).reply,null);
+  assert.equal(await A.inputValue("#msgInput"),"Отдельное личное сообщение");
+  assert.match(await A.innerText("#composeHint"),/Вторая в очереди/);
+  await A.click("#composeHint button");await A.fill("#msgInput","");
+  await A.unroute("**/api/upload");
+  console.log("PASS selected files keep original caption and reply, new private draft never sent");
   await mode(A,"Авто");await state(A,"WebSocket");
   await A.click("#call");await wait(B,"#ringAnswer");await B.click("#ringAnswer");
   await wait(A,"#callBoard");await wait(B,"#callBoard");
@@ -212,6 +246,18 @@ try{
   await A.click("#leaveBtn");await B.click("#leaveBtn");
   assert.ok(await streamsStopped(A)&&await streamsStopped(B));
   console.log("PASS chat switch kept the DM call, room change stopped sharing and old subscriptions, group WS -> HTTPS -> WS kept mute and two-way audio");
+  await A.click("#dmList .chan");await read(A,"Вторая в очереди");
+  await A.fill("#msgInput","Личный черновик");
+  await A.locator(".msg.own .text").filter({hasText:"Вторая в очереди"}).last().click({button:"right"});
+  await A.locator("#actionPop").getByText("Изменить",{exact:true}).click();
+  await A.fill("#msgInput","Незаконченная правка");
+  await A.click("#groupList .chan");await A.fill("#msgInput","Черновик группы");
+  await A.click("#dmList .chan");await wait(A,"#composeHint");
+  assert.equal(await A.inputValue("#msgInput"),"Незаконченная правка");
+  await A.click("#composeHint button");
+  assert.equal(await A.inputValue("#msgInput"),"Личный черновик");
+  await A.click("#groupList .chan");assert.equal(await A.inputValue("#msgInput"),"Черновик группы");
+  console.log("PASS edits survive switching chats without replacing either draft");
   assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);
   console.log("PASS real browser offline, input release, FAQ, auto-return muted, cancel return and chat after reconnection; no outside requests");
 } catch(e){

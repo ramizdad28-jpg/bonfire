@@ -69,6 +69,7 @@ export class Hub extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.polls = new Map();
+    this.latestConnections = new Map();
     this.turnCache = new Map();
     this.sql = ctx.storage.sql;
     this.sql.exec(`
@@ -609,11 +610,24 @@ export class Hub extends DurableObject {
       if (!user) { this.send(ws, { t: "error", fatal: true, error: "ключ не подходит" }); return ws.close(4003, "bad key"); }
       user.owner = !!user.owner;
       const loginHash=await sha256(m.key);
+      // The editable text is not the game name or other device activity.
+      // Keep it only on live sessions of its owner.
+      const ownerSession=this.sockets().map(s=>s.deserializeAttachment())
+        .find(s=>s.user.id===user.id && typeof s.profileText==="string");
+      const profileText=ownerSession?.profileText;
       const client=typeof m.client==="string"&&/^[A-Za-z0-9_-]{1,64}$/.test(m.client)?m.client:null;
       const epoch=Number.isSafeInteger(m.epoch)&&m.epoch>0?m.epoch:0;
       // Retire only a previous transport of this window. A separate window
       // has its own random client ID, even when signed into the same account.
       if(client){
+        const id=user.id+"/"+client, now=Date.now();
+        // Keep only transient high-water marks. A delayed HTTPS open may
+        // finish after the replacement has already closed.
+        for(const [k,v] of this.latestConnections)if(v.until<=now)this.latestConnections.delete(k);
+        if(epoch && this.latestConnections.get(id)?.epoch>=epoch){
+          ws.serializeAttachment({user:null,replaced:true});
+          return ws.close(4000,"outdated connection");
+        }
         const stale=[];
         for(const old of this.sockets()){
           const prev=old.deserializeAttachment();
@@ -624,14 +638,18 @@ export class Hub extends DurableObject {
           }
           stale.push(old);
         }
+        if(epoch){
+          if(this.latestConnections.size>=1024)this.latestConnections.delete(this.latestConnections.keys().next().value);
+          this.latestConnections.set(id,{epoch,until:now+120000});
+        }
         for(const old of stale){
           old.serializeAttachment({user:null,replaced:true});
           try{old.close(4000,"reconnected");}catch{}
         }
       }
-      ws.serializeAttachment({ user, client, epoch, groups:m.groups===true, loginHash, privateMedia: m.privateMedia === true, room: null, session: null, tracks: [], status: "" });
+      ws.serializeAttachment({ user, client, epoch, profileText, groups:m.groups===true, loginHash, privateMedia: m.privateMedia === true, room: null, session: null, tracks: [], status: "" });
       this.sql.exec("UPDATE users SET last_seen = ? WHERE id = ?", Date.now(), user.id);
-      this.send(ws, { t: "ready", one:true, liquid:true, cardGuard:true, writeReceipt:true, me: user, users: this.usersList(user.id), channels: [], privateChats:true, groups:m.groups===true ? this.groupsFor(user.id) : [],
+      this.send(ws, { t: "ready", one:true, liquid:true, cardGuard:true, writeReceipt:true, profileText, me: user, users: this.usersList(user.id), channels: [], privateChats:true, groups:m.groups===true ? this.groupsFor(user.id) : [],
         presence: this.presenceFor(user.id), dms: this.myDms(user.id).filter((d) => this.isFriend(user.id, d.channel.split(":").find((x) => x !== "dm" && x !== user.id))), realtime: !!this.env.REALTIME_APP_SECRET && this.env.REALTIME_APP_ID !== "CHANGE-ME" });
       this.broadcastPresence(ws);
       if ((await this.ctx.storage.getAlarm()||Infinity)>Date.now()+60000) await this.ctx.storage.setAlarm(Date.now()+60000);
@@ -813,16 +831,23 @@ export class Hub extends DurableObject {
           const ch = this.canUse(user, m.channel);
           return ch && this.deliver(ch, { t: "typing", user: user.id, channel: ch.id }, ws);
         }
-        case "status":
-          a.status = String(m.status || "").slice(0,60).replace(/[\uD800-\uDBFF]$/,"");
+        case "status": {
+          const clean=s=>String(s||"").slice(0,60).replace(/[\uD800-\uDBFF]$/,"");
+          const text=typeof m.profileText==="string"?clean(m.profileText):undefined;
+          if(text!==undefined && a.profileText!==undefined && a.profileText!==text && m.setProfileText!==true){
+            return this.send(ws,{t:"own_status",profileText:a.profileText});
+          }
+          a.status=clean(m.status);
           a.statusAt=Date.now();
-          // Keep the latest status in the active windows. Closing one of
-          // them must not resurrect text that the user just removed.
           for(const other of this.sockets()){
             const current=other.deserializeAttachment();
-            if(current.user.id===user.id)other.serializeAttachment({...current,status:a.status,statusAt:a.statusAt});
+            if(current.user.id!==user.id)continue;
+            other.serializeAttachment({...current,status:a.status,statusAt:a.statusAt,profileText:text??current.profileText});
+            if(other!==ws && text!==undefined && current.profileText!==text)
+              this.send(other,{t:"own_status",profileText:text});
           }
           return this.broadcastPresence();
+        }
         case "voice": {
           // Состояние голоса: комната, сессия SFU, опубликованные дорожки, микрофон, экран.
           const room = m.room ? String(m.room) : null;

@@ -41,3 +41,13 @@ test("v1 echoes apply to the right account, channel and edit on the current conn
   out.interrupt();out.echo("msg",row);
   assert.equal(out.review().length,1);
 });
+
+test("legacy messages with identical text cannot acknowledge another reply target",()=>{
+  const {out}=fixture();
+  const msg={user_id:"a",channel:"dm",text:"один",id:12};
+  out.begin("a",{...base,receipts:false,context:{kind:"reply",m:{id:5}}});
+  for(const reply of [null,6])out.echo("msg",{...msg,extra:JSON.stringify({reply})});
+  assert.equal(out.entries.size,1);
+  out.echo("msg",{...msg,extra:'{"reply":5}'});
+  assert.equal(out.entries.size,0);
+});

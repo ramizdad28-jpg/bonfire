@@ -381,6 +381,7 @@ test("reconnect retires a delayed WebSocket before HTTPS publishes the new micro
   await hub.webSocketClose(old);
   assert.equal(hub.presenceFor(b.id)[a.id].session,"fresh");
   current.close(1000);
+  assert.equal((await open(1)).status,410);
 });
 test("a legacy full-card update cannot silently reveal presence",async()=>{
   const {a,b,hub,sockets,post}=await versionOne();
@@ -397,4 +398,23 @@ test("closing the window where a status was cleared cannot restore the old text"
   await post(2,{t:"status",status:""});
   hub.left(sockets[2]);
   assert.equal(hub.presenceFor(b.id)[a.id].status,"");
+});
+
+test("an automatic status resend cannot restore the text cleared on another device",async()=>{
+  const {a,b,hub,sockets,post}=await versionOne();
+  let other=sockets[0].deserializeAttachment();
+  sockets.push({log:[],deserializeAttachment:()=>structuredClone(other),serializeAttachment:v=>{other=structuredClone(v);},
+    send(raw){this.log.push(JSON.parse(raw));}});
+  await post(0,{t:"status",profileText:"Прежний",status:"Прежний",setProfileText:true});
+  await post(2,{t:"status",profileText:"",status:"",setProfileText:true});
+  assert.equal(sockets[0].log.findLast(e=>e.t==="own_status").profileText,"");
+  assert.ok(!sockets[1].log.some(e=>e.t==="own_status"));
+  hub.left(sockets[0]);
+  await post(0,{t:"hello",key:one,groups:true,client:"test",epoch:2});
+  assert.equal(sockets[0].log.findLast(e=>e.t==="ready").profileText,"");
+  await post(0,{t:"status",profileText:"Прежний",status:"Прежний"});
+  assert.equal(hub.presenceFor(b.id)[a.id].status,"");
+  assert.equal(sockets[0].log.at(-1).t,"own_status");
+  await post(0,{t:"status",profileText:"Новый",status:"Новый",setProfileText:true});
+  assert.equal(hub.presenceFor(b.id)[a.id].status,"Новый");
 });

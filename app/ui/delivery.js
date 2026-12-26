@@ -30,6 +30,11 @@ export class PendingWrites {
           write.channel!==row.channel||write.text!==row.text||
           (write.image||null)!==(row.image||null) && type==="msg")continue;
       if(type==="changed" ? write.editId!==row.id : !!write.editId)continue;
+      if(type==="msg"){
+        let reply;
+        try{reply=JSON.parse(row.extra||"{}").reply??null;}catch{continue;}
+        if(reply!==(write.context?.m?.id??null))continue;
+      }
       this.finish(write.ref);
       break;
     }

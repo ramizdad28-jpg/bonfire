@@ -15,7 +15,7 @@ async function panel(name,title,cards){
     '</style><h1>'+title+'</h1><main>'+blocks.join("")+'</main>');
   await page.evaluate(()=>Promise.all(Array.from(document.images,img=>img.decode())));
   const jpg=await page.screenshot({fullPage:true,type:"jpeg",quality:86,path:"evidence/"+name+".jpg"});
-  for(const part of jpg.toString("base64").match(/.{1,8000}/g))console.log("SHOT "+name+" "+part);
+  if(name==="options")for(const part of jpg.toString("base64").match(/.{1,8000}/g))console.log("SHOT "+name+" "+part);
 }
 try{
   const pair=key=>[["before-"+key,screens[key]+" · 1.0.0"],["after-"+key,screens[key]+" · Preview"]];

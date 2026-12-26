@@ -18,7 +18,7 @@ await page.route("**/*",async route=>{
 });
 const snap=async(name,log=true)=>{
   await page.screenshot({path:"evidence/"+name+".png",animations:"disabled"});
-  if(log){
+  if(log&&["sound","after-settings","failure"].includes(name)){
     const jpg=await page.screenshot({type:"jpeg",quality:72,animations:"disabled"});
     for(const part of jpg.toString("base64").match(/.{1,8000}/g))console.log("SHOT "+name+" "+part);
   }
@@ -62,7 +62,8 @@ try {
   await fill("#editName","Ника");await fill("#editStatus","До вечера");await fill("#editBio","Люблю рисовать.");
   await click("#editHidden");await click("#saveProfile");
   assert.equal(await text("#meName"),"Ника");
-  await settings("voice");await page.evaluate(()=>document.querySelector("#toast").classList.add("hidden"));await snap("after-settings");
+  await settings("voice");await page.waitForFunction(()=>!document.querySelector("#audioInput").selectedOptions[0].textContent.startsWith("Ищем"));
+  await page.evaluate(()=>document.querySelector("#toast").classList.add("hidden"));await snap("after-settings");
   assert.equal(await text("#testMic"),"Проверить микрофон");
   await tab("sounds");await snap("sound");
   assert.ok(await page.isChecked("#winterRing"));
