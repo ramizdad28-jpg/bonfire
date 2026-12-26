@@ -6,6 +6,7 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or -not $IsWindows) { throw 'Ho
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Drawing
+if (-not ('PreviewFrame' -as [type])) {
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -13,6 +14,7 @@ public static class PreviewFrame {
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint options);
 }
 '@
+}
 $dir = New-Item -ItemType Directory -Force -Path 'evidence'
 if ($Mode -eq "Preview") {
     $exe = (Resolve-Path 'target/preview11/portable/Zareg Preview.exe').Path
@@ -105,11 +107,13 @@ function Save-PreviewFrame([string]$Name) {
     if (-not $rendered) { throw 'No frame returned by the test window' }
 }
 function Start-PreviewInstance {
-    $script:app = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $dir.FullName "$Mode-startup.log")
-    for ($i=0; $i -lt 90; $i++) {
+    $script:trace = Join-Path $dir.FullName "$Mode-$([Guid]::NewGuid()).log"
+    $script:app = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -RedirectStandardError $trace
+    $opened = [Diagnostics.Stopwatch]::StartNew()
+    while ($opened.Elapsed.TotalSeconds -lt 75) {
         $app.Refresh()
         if ($app.HasExited) { throw "Preview exited on startup $($app.ExitCode)" }
-        if ($app.MainWindowHandle -ne 0) { break }
+        if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq $title) { break }
         Start-Sleep -Milliseconds 200
     }
     if ($app.MainWindowHandle -eq 0 -or $app.MainWindowTitle -ne $title) { throw 'No preview window' }
@@ -194,8 +198,7 @@ try {
     Save-PreviewFrame 'windows-after-restart'
     Write-Output 'PASS Windows WebView2 executable, help, demo, chat send, call, mute, profile, recovery, Ocean and mute persisted on relaunch'
 } catch {
-    $trace = Join-Path $dir.FullName "$Mode-startup.log"
-    if (Test-Path -LiteralPath $trace) { Get-Content -LiteralPath $trace -Tail 10 }
+    if ($trace -and (Test-Path -LiteralPath $trace)) { Get-Content -LiteralPath $trace -Tail 10 }
     if ($root -and $app -and -not $app.HasExited) {
         $nodes = $root.FindAll($tree,[System.Windows.Automation.Condition]::TrueCondition)
         $nodes | Select-Object -First 140 | ForEach-Object { Write-Output ($_.Current.ControlType.ProgrammaticName + " " + $_.Current.Name) }
