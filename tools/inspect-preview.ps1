@@ -32,10 +32,31 @@ function Find-PreviewNode([string]$Label, [string]$Type = '') {
         $typed = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,$kind)
         $condition = [System.Windows.Automation.AndCondition]::new($condition, $typed)
     }
-    for ($i=0; $i -lt 50; $i++) {
-        $hit = $root.FindFirst($tree,$condition)
-        if ($hit) { return $hit }
-        Start-Sleep -Milliseconds 120
+    $initial = $Label -eq $demoButton
+    $limit = if ($initial) { 105 } else { 10 }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $lastLog = -1
+    while ($timer.Elapsed.TotalSeconds -lt $limit) {
+        if ($app.HasExited) { throw "Window process exited $($app.ExitCode)" }
+        if ($initial) {
+            $app.Refresh()
+            if ($app.MainWindowHandle -ne 0) {
+                $script:root = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+            }
+            $bucket = [int][Math]::Floor($timer.Elapsed.TotalSeconds/12)
+            if ($lastLog -ne $bucket) {
+                $lastLog = $bucket
+                Write-Output "Waiting for $Mode" | Out-Host
+                Write-Output "Window $($app.MainWindowTitle) class $($root.Current.ClassName) at $([int]$timer.Elapsed.TotalSeconds)s, CPU time $($app.CPU)" | Out-Host
+            }
+        }
+        try {
+            $hit = $root.FindFirst($tree,$condition)
+            if ($hit) { return $hit }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            if (-not $initial) { throw }
+        }
+        Start-Sleep -Milliseconds 200
     }
     throw "Preview did not expose $Type [$Label]"
 }
@@ -84,7 +105,7 @@ function Save-PreviewFrame([string]$Name) {
     if (-not $rendered) { throw 'No frame returned by the test window' }
 }
 function Start-PreviewInstance {
-    $script:app = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru
+    $script:app = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $dir.FullName "$Mode-startup.log")
     for ($i=0; $i -lt 90; $i++) {
         $app.Refresh()
         if ($app.HasExited) { throw "Preview exited on startup $($app.ExitCode)" }
@@ -173,6 +194,8 @@ try {
     Save-PreviewFrame 'windows-after-restart'
     Write-Output 'PASS Windows WebView2 executable, help, demo, chat send, call, mute, profile, recovery, Ocean and mute persisted on relaunch'
 } catch {
+    $trace = Join-Path $dir.FullName "$Mode-startup.log"
+    if (Test-Path -LiteralPath $trace) { Get-Content -LiteralPath $trace -Tail 10 }
     if ($root -and $app -and -not $app.HasExited) {
         $nodes = $root.FindAll($tree,[System.Windows.Automation.Condition]::TrueCondition)
         $nodes | Select-Object -First 140 | ForEach-Object { Write-Output ($_.Current.ControlType.ProgrammaticName + " " + $_.Current.Name) }

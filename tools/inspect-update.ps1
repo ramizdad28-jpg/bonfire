@@ -1,5 +1,6 @@
 # Install the verified previous build, make one real WebView2 preference change,
 # then install the unsigned candidate into exactly the same disposable Windows profile.
+param([switch]$BaselineOnly)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or -not $IsWindows -or $env:GITHUB_REPOSITORY -ne 'ramizdad28-jpg/bonfire') { throw 'Hosted Zareg job only' }
 $testRoot = [IO.Path]::GetFullPath('target/upgrade')
@@ -28,8 +29,11 @@ Install-ZaregFixture 'target/upgrade/base/Bonfire-Setup.exe' '1.0.0' $true
 $env:HTTPS_PROXY = 'http://127.0.0.1:9'
 $env:HTTP_PROXY = 'http://127.0.0.1:9'
 $env:ALL_PROXY = 'http://127.0.0.1:9'
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--disable-background-networking --proxy-server=http://127.0.0.1:9 --host-resolver-rules="MAP bonfire.fotw-5845a5.workers.dev ~NOTFOUND"'
+# Use the runtime's normal embedded origin. The app starts without credentials.
+$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:LOCALAPPDATA 'com.ramveric.bonfire\EBWebView'
+Write-Output 'Starting offline UI check with a fresh WebView2 profile'
 & ./tools/inspect-preview.ps1 -Mode Baseline
+if ($BaselineOnly) { return }
 $markers = @()
 foreach ($item in @($env:LOCALAPPDATA,$env:APPDATA)) {
     $profileDir = New-Item -ItemType Directory -Force -Path (Join-Path $item 'com.ramveric.bonfire')
