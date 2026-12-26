@@ -1,17 +1,123 @@
-param([int]$PreviewId)
-if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or -not $IsWindows) { throw 'Hosted Windows only' }
+# Windows UI Automation, bound exclusively to the preview process we start.
+# A release WebView does not expose a debug port. Nothing is enabled in the binary.
 $ErrorActionPreference = 'Stop'
-$app = Get-Process -Id $PreviewId
-if ($app.ProcessName -ne 'Zareg Preview') { throw 'Not our test instance' }
-$app | Select-Object ProcessName, MainWindowTitle, MainWindowHandle, Responding, CPU | Format-List
-$children = Get-CimInstance Win32_Process -Filter "ParentProcessId = $PreviewId"
-foreach ($item in $children) {
-    $cmd = $item.CommandLine
-    Write-Output ("child " + $item.Name + " debugging port supplied " + $cmd.Contains("--remote-debugging-port=9387") + " profile argument supplied " + $cmd.Contains("test-profile"))
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or -not $IsWindows) { throw 'Hosted Windows only' }
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PreviewFrame {
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint options);
 }
-if ($app.MainWindowHandle -ne 0) {
-    Add-Type -AssemblyName UIAutomationClient
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    $children = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
-    $children | Select-Object -First 24 | ForEach-Object { Write-Output ($_.Current.ControlType.ProgrammaticName + " " + $_.Current.Name) }
+'@
+$dir = New-Item -ItemType Directory -Force -Path 'evidence'
+$exe = (Resolve-Path 'target/preview11/portable/Zareg Preview.exe').Path
+$env:WEBVIEW2_USER_DATA_FOLDER = [IO.Path]::GetFullPath('target/preview11/test-profile')
+$tree = [System.Windows.Automation.TreeScope]::Descendants
+function Find-PreviewNode([string]$Label, [string]$Type = '') {
+    $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $Label)
+    if ($Type) {
+        $kind = [System.Windows.Automation.ControlType]::$Type
+        $typed = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,$kind)
+        $condition = [System.Windows.Automation.AndCondition]::new($condition, $typed)
+    }
+    for ($i=0; $i -lt 50; $i++) {
+        $hit = $root.FindFirst($tree,$condition)
+        if ($hit) { return $hit }
+        Start-Sleep -Milliseconds 120
+    }
+    throw "Preview did not expose $Type [$Label]"
 }
+function Invoke-PreviewButton([string]$Label) {
+    $node = Find-PreviewNode $Label 'Button'
+    if (-not $node.Current.IsEnabled) { throw "Disabled button $Label" }
+    $node.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 190
+    Write-Output "Invoked $Label"
+}
+function Save-PreviewFrame([string]$Name) {
+    $rect = $root.Current.BoundingRectangle
+    $bmp = [System.Drawing.Bitmap]::new([int]$rect.Width,[int]$rect.Height)
+    $draw = [System.Drawing.Graphics]::FromImage($bmp)
+    $dc = $draw.GetHdc()
+    try { $rendered = [PreviewFrame]::PrintWindow($app.MainWindowHandle,$dc,2) }
+    finally { $draw.ReleaseHdc($dc); $draw.Dispose() }
+    if ($rendered) {
+        $bmp.Save((Join-Path $dir.FullName "$Name.png"),[System.Drawing.Imaging.ImageFormat]::Png)
+        $colors = [Collections.Generic.HashSet[int]]::new()
+        for ($x=0; $x -lt $bmp.Width; $x+=14) {
+            for ($y=0; $y -lt $bmp.Height; $y+=14) { $null = $colors.Add($bmp.GetPixel($x,$y).ToArgb()) }
+        }
+        Write-Output "$Name sampled $($colors.Count) distinct colors"
+    }
+    $bmp.Dispose()
+}
+function Start-PreviewInstance {
+    $script:app = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru
+    for ($i=0; $i -lt 90; $i++) {
+        $app.Refresh()
+        if ($app.HasExited) { throw "Preview exited on startup $($app.ExitCode)" }
+        if ($app.MainWindowHandle -ne 0) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    if ($app.MainWindowHandle -eq 0 -or $app.MainWindowTitle -ne 'Zareg Preview') { throw 'No preview window' }
+    $script:root = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+    $null = Find-PreviewNode 'Открыть демо' 'Button'
+    Start-Sleep -Milliseconds 250
+}
+function Stop-PreviewInstance {
+    if ($app -and -not $app.HasExited) {
+        $null = $app.CloseMainWindow()
+        if (-not $app.WaitForExit(3500)) { $app.Kill() }
+    }
+}
+try {
+    Start-PreviewInstance
+    Save-PreviewFrame 'windows-start'
+    Invoke-PreviewButton 'Открыть справку без интернета'
+    $null = Find-PreviewNode 'Как переключить канал связи?'
+    $null = Find-PreviewNode 'Что делать, если я запретил доступ?'
+    Save-PreviewFrame 'windows-faq'
+    Invoke-PreviewButton 'Закрыть настройки'
+    Invoke-PreviewButton 'Открыть демо'
+    $null = Find-PreviewNode 'Ребят, сегодня собираемся?'
+    Save-PreviewFrame 'windows-chat'
+    Invoke-PreviewButton 'Тест звонка'
+    $null = Find-PreviewNode 'Звонок · После девяти · 3'
+    Invoke-PreviewButton 'Выключить микрофон'
+    $null = Find-PreviewNode 'Включить микрофон' 'Button'
+    Save-PreviewFrame 'windows-call'
+    Invoke-PreviewButton 'Выйти'
+    Invoke-PreviewButton 'Настройки'
+    $null = Find-PreviewNode 'Сохранить профиль' 'Button'
+    Invoke-PreviewButton 'Микрофон и связь'
+    $null = Find-PreviewNode 'Сбросить разрешение на микрофон' 'Button'
+    Save-PreviewFrame 'windows-settings'
+    Invoke-PreviewButton 'Показать обрыв связи'
+    $null = Find-PreviewNode 'Потеряна связь · пример'
+    Invoke-PreviewButton 'Повторить'
+    Invoke-PreviewButton 'Настройки'
+    Invoke-PreviewButton 'Внешний вид'
+    Invoke-PreviewButton 'Ocean'
+    $null = Find-PreviewNode 'Предпросмотр · Ocean'
+    Invoke-PreviewButton 'Применить'
+    Invoke-PreviewButton 'Закрыть настройки'
+    Stop-PreviewInstance
+    Start-PreviewInstance
+    Invoke-PreviewButton 'Открыть демо'
+    $null = Find-PreviewNode 'Включить микрофон' 'Button'
+    Invoke-PreviewButton 'Настройки'
+    Invoke-PreviewButton 'Внешний вид'
+    $null = Find-PreviewNode 'Предпросмотр · Ocean'
+    Save-PreviewFrame 'windows-after-restart'
+    Write-Output 'PASS Windows WebView2 executable, help, demo, call, mute, profile, recovery, Ocean and mute persisted on relaunch'
+} catch {
+    if ($root -and $app -and -not $app.HasExited) {
+        $nodes = $root.FindAll($tree,[System.Windows.Automation.Condition]::TrueCondition)
+        $nodes | Select-Object -First 140 | ForEach-Object { Write-Output ($_.Current.ControlType.ProgrammaticName + " " + $_.Current.Name) }
+        Save-PreviewFrame 'windows-failure'
+    }
+    throw
+} finally { Stop-PreviewInstance }
