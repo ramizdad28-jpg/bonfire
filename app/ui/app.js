@@ -49,12 +49,30 @@ function loadPreferences() {
   }, saved, { voice: saved.voice || {}, volumes: saved.volumes || {} });
 }
 let prefs = loadPreferences();
+function activityFor(uid) {
+  const prior=store.get("lastAccount",null)||store.get("archiveUid",null);
+  const legacy=store.get("prefs",{});
+  const defaults={status:"",looking:false,showGame:false,channel:null};
+  // Legacy preferences can only be assigned to their known owner.
+  if(prior && !store.get("activity."+prior,null)){
+    store.set("activity."+prior,{...defaults,status:legacy.status||"",looking:!!legacy.looking,
+      showGame:legacy.showGame!==false,channel:legacy.channel||null});
+  }
+  const value=store.get("activity."+uid,defaults);
+  store.set("activity."+uid,value);
+  store.set("lastAccount",uid);
+  store.set("archiveUid",uid);
+  return value;
+}
 function savePrefs() {
   try {
-    store.set("prefs",prefs);
-    if (S.me?.id && !demo) {
-      const {status,showGame,looking} = prefs;
-      store.set("activity."+S.me.id,{status,showGame,looking});
+    if(demo)store.set("prefs",prefs);
+    else {
+      const {status,showGame,looking,channel,...common}=prefs;
+      if(S.me?.id){
+        store.set("activity."+S.me.id,{status,showGame,looking:!!looking,channel});
+        store.set("prefs",common);
+      }else store.set("prefs",{...store.get("prefs",{}),...common});
     }
     return true;
   } catch {
@@ -475,7 +493,8 @@ function recovery(title,detail="",kind="network") {
   $("recoveryTitle").textContent=title || "";
   $("recoveryDetail").textContent=detail;
   $("retry").classList.toggle("hidden",kind==="waiting");
-  $("switchRoute").classList.toggle("hidden",kind==="mic" || kind==="waiting" || demo);
+  $("switchRoute").textContent=kind==="mic"?"Настроить микрофон":"Сменить канал";
+  $("switchRoute").classList.toggle("hidden",kind==="waiting"||demo);
   $("abandon").classList.toggle("hidden",!(S.rejoin||S.retryRoom));
   $("abandon").textContent=S.rejoin?"Не возвращаться":"Скрыть";
 }
@@ -516,7 +535,11 @@ function networkControls() {
   ];
 }
 function showNetwork() {
-  if (S.me?.handle) return openSettings("voice");
+  if (S.me?.handle) {
+    openSettings("voice");
+    $("networkStatus")?.scrollIntoView({block:"center"});
+    return;
+  }
   sheet("Подключение",...networkControls(),auth&&!demo?btn("Локальная история",openLibrary):null);
 }
 function simulateLoss(){
@@ -628,14 +651,11 @@ function onMessage(m) {
     case "ready": {
       wsBackoff = 1000;
       if (!demo && m.me?.id) {
-        const previous=store.get("archiveUid",null);
-        const saved=store.get("activity."+m.me.id,null);
-        if (saved) Object.assign(prefs,saved);
-        else if ((previous && previous!==m.me.id) || store.get("lastAccount",m.me.id)!==m.me.id) {
+        try { Object.assign(prefs,activityFor(m.me.id)); }
+        catch {
           Object.assign(prefs,{status:"",looking:false,showGame:false,channel:null});
+          toast("Личные настройки недоступны. Статус и название игры не передаются.");
         }
-        try { store.set("archiveUid",m.me.id); store.set("lastAccount",m.me.id); }
-        catch { toast("Не удалось запомнить профиль на устройстве"); }
       }
       if(!prefs.voice.mode)prefs.voice.mode=m.me?.handle&&!demo?"ptt":"vad";applyPttKey();
       S.liquid=!!m.liquid; S.me = m.me; S.realtime = m.realtime;
@@ -852,7 +872,7 @@ async function joinRoom(roomId,rejoining=false,relayOnly=false) {
         recovery("Микрофон отключён","Проверь устройство в настройках и повтори вход.","mic");
       }
     };
-    voice.onScreenEnded = () => { if(voice===pendingVoice){sfx("shareOff"); announce(); renderVoiceBar();} };
+    voice.onScreenEnded = () => { if(voice===pendingVoice){sfx("shareOff"); announce(); renderChannels();} };
     const pendingVoice=voice; try { await pendingVoice.join(relayOnly); } catch(e) { pendingVoice.leave(); throw e; }
     if(pendingVoice!==voice || !permitted(roomId)){
       pendingVoice.leave();
@@ -993,7 +1013,7 @@ $("shareBtn").onclick = async () => {
   $("shareBtn").disabled=false;
   if(voice!==owner)return;
   announce();
-  renderVoiceBar();
+  renderChannels();
 };
 
 $("micBtn").onclick = () => {
@@ -1138,7 +1158,7 @@ function renderChannels(){
   const row=(id,label,pic,sub)=>{
     const n=S.unread.get(id), live=roomMembers(id).length;
     const latest=S.msgs.get(id)?.filter(m=>!opt("hidden",m.id)).at(-1);
-    const preview=latest?((latest.user_id===S.me.id?"Ты: ":"")+iconText(latest)):sub;
+    const preview=latest && !voice?.screen && (prefs.listPreview??demo)?((latest.user_id===S.me.id?"Ты: ":"")+iconText(latest)):sub;
     return el("button",{
       class:"chan"+(S.text===id?" active":""),title:label+" · "+sub,
       "aria-current":S.text===id?"true":null, onclick:()=>openText(id)
@@ -1212,13 +1232,21 @@ $("foldCall").onclick=()=>{
 };
 $("callMic").onclick=()=>$(prefs.deaf?"deafBtn":"micBtn").click();
 $("connection").onclick=showNetwork;
-$("switchRoute").onclick=showNetwork;
+$("switchRoute").onclick=()=>$("recovery").dataset.type==="mic"?openSettings("voice"):showNetwork();
 $("retry").onclick=retryConnection;
 $("abandon").onclick=()=>{
   S.rejoin=null; S.retryRoom=null;
   if(online)recovery();else recovery("Восстанавливаем связь",connectStatus());
 };
-for(const id of ["helpTop","helpSetup","helpLogin","helpError"])$(id).onclick=()=>openSettings("help");
+function openGuide(index=0){
+  openSettings("help");
+  const items=document.querySelectorAll(".faq");
+  items.forEach((item,i)=>item.open=index===i);
+  items[index]?.scrollIntoView({block:"nearest"});
+}
+for(const id of ["helpTop","helpSetup","helpLogin","helpError"])$(id).onclick=()=>openGuide(
+  id==="helpSetup" || (id==="helpError" && $("recovery").dataset.type==="mic")?2:0
+);
 window.addEventListener("online",()=>{if(!demo && !online && auth)reconnectNow();});
 window.addEventListener("offline",()=>{
   if (!demo && auth && ws) {
@@ -1231,7 +1259,7 @@ function renderVoiceBar() {
   $("voiceStatus").classList.toggle("hidden", !S.room);
   if (!S.room) return;
   $("voiceRoomName").textContent = titleOf(S.room) || "";
-  $("returnCall").classList.toggle("hidden",S.room===S.text);
+  $("returnCall").classList.toggle("sameRoom",S.room===S.text);
   $("shareBtn").replaceChildren(icon("screen"),voice?.screen?"Остановить показ":"Показать экран");
   $("shareBtn").classList.toggle("on", !!voice?.screen);
   $("callMic").replaceChildren(icon(prefs.muted||prefs.deaf?"muted":"mic"),
@@ -1629,7 +1657,7 @@ function voiceControls(body) {
   const outSel=el("select",{id:"audioOutput","aria-label":"Вывод звука"});
   const micHelp=el("p",{class:"muted small",id:"micHelp",role:"status"},
     session?(demo?"Тест звонка без передачи. Выйди из него для локальной проверки.":"Шкала показывает уровень текущего входа. Для сброса доступа выйди из звонка."):"Тест начнётся только по кнопке. Звук остаётся на устройстве.");
-  const resetMic=btn("Сбросить разрешение на микрофон",()=>checkMic(true));
+  const resetMic=btn("Сбросить разрешение на микрофон",()=>T?checkMic(true):openGuide(2));
   resetMic.id="resetMic";resetMic.disabled=!!(session||S.joining);
   const testBtn=btn("Проверить микрофон",()=>checkMic(false),"primary");
   testBtn.id="testMic";testBtn.disabled=!!(session||S.joining);
@@ -1680,7 +1708,6 @@ function voiceControls(body) {
   }
   if(!T) {
     resetMic.textContent="Как разрешить доступ в браузере";
-    resetMic.onclick=()=>openSettings("help");
     resetMic.disabled=false;
   }
   inSel.onchange=async()=>{
@@ -1942,6 +1969,9 @@ function themeControls(chat) {
     chat?note("Тема меняется только здесь. Акцент и плотность общие для приложения."):null,
     !chat?el("h3",{},"Сразу на этом устройстве"):null,
     !chat?wrap(check("Компактный вид","compact"),check("Без анимаций","lite")):null,
+    !chat?el("label",{class:"row"},el("input",{type:"checkbox",checked:prefs.listPreview??demo,onchange:e=>{
+      prefs.listPreview=e.target.checked;savePrefs();renderChannels();
+    }}),"Текст последнего сообщения в списке · скрывается при показе экрана"):null,
     !chat?wrap(btn("Свои обои",()=>picker("image/*",async file=>{
       const b=await decorative(file,1440,1200000);
       if(b.size>1200000)throw Error("Выбери картинку поменьше");
@@ -2060,12 +2090,13 @@ function profileControls(){
     store.set("auth",null);store.set("archiveUid",null);wipeArchive().finally(()=>location.reload());
   },"pill danger");
   return [
-    stage,wrap(change,changeBanner,el("label",{class:"row"},"Акцент",color)),
+    stage,
+    note(demo?"Это локальный пример. Данные не отправляются.":"Карточку видят друзья, участники общих групп и обе стороны заявки в друзья. Статус видят друзья. Скрытие присутствия не скрывает сам профиль."),
+    wrap(change,changeBanner,el("label",{class:"row"},"Акцент",color)),
     el("div",{class:"deviceGrid"},el("label",{},"Имя",name),el("label",{},"Ник",handle)),
     el("label",{},"Статус для друзей",status),el("label",{},"О себе",bio),
     el("div",{class:"deviceGrid"},el("label",{},"Рамка",frame),el("label",{},"Значок",badge)),
     el("label",{class:"row"},hidden,"Скрывать присутствие вне звонка"),
-    note(demo?"Это локальный пример. Данные не отправляются.":"Карточку видят друзья, участники общих групп и обе стороны заявки в друзья. Статус видят друзья. Скрытие присутствия не скрывает сам профиль."),
     error,el("div",{class:"saveLine"},save,btn("Отмена",closeModal)),
     wrap(btn("Игровой статус",activitySettings),btn("Очистить кеш вложений",()=>{clearMedia();toast("Кеш очищен");}),exit),
     S.me.owner?note("Для приглашения отправь другу отдельный ключ. Свой ключ оставь себе."):null
@@ -2655,7 +2686,7 @@ function previewCall(room){
    if(voice!==v){stream.getTracks().forEach(t=>t.stop());return;}
    v.screen={stream};S.watching=S.me.id;$("stageVideo").srcObject=stream;
    $("stageTitle").textContent="Предпросмотр";$("stage").classList.remove("hidden");
-   stream.getVideoTracks()[0].onended=()=>{v.screen=null;stopWatching();renderVoiceBar();};
+   stream.getVideoTracks()[0].onended=()=>{v.screen=null;stopWatching();renderChannels();};
  };
  const stop=v.stopScreen.bind(v);
  v.stopScreen=async()=>{await stop();stopWatching();};

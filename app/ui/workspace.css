@@ -305,3 +305,11 @@
   #app .titlebar #helpTop{padding:5px}
   #app #ringBox{max-width:96vw;flex-wrap:wrap}
 }
+
+#app #returnCall.sameRoom{display:none}
+#app .showRooms #returnCall.sameRoom{display:inline-flex}
+.light #app .rooms .chan.active{background:var(--selected)}
+.light #app .msg .who{color:var(--ink)!important}
+@media(max-width:940px){
+  #app .chat-head .search:not(:focus-within) input{opacity:0}
+}

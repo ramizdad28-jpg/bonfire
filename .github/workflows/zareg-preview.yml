@@ -27,6 +27,7 @@ jobs:
           npm install --prefix tools --no-save --ignore-scripts playwright@1.56.1
           node tools/preview-original.mjs
           node tools/ui-browser.mjs
+          node tools/media-browser.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
