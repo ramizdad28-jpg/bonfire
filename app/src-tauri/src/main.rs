@@ -245,6 +245,22 @@ fn signed_version_and_payload() {
     assert!(check_signature(&key,"1.2.3",b"payload","").is_err());
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn windows_profile_login_and_archive_roundtrip() {
+    // No network access or real account. Use the same command paths as the UI.
+    let sample = format!("bf-{}", "0".repeat(48));
+    let login = protect_login(sample.clone()).unwrap();
+    assert!(login.starts_with("dpapi:v1:"));
+    assert_eq!(restore_login(login.clone()).unwrap(), sample);
+    assert!(vault::cache_open(login).is_err());
+    let row = r#"{"channel":"test","text":"Тестовый черновик"}"#.to_string();
+    let cache = vault::cache_seal(row.clone()).unwrap();
+    assert_eq!(vault::cache_open(cache).unwrap(), row);
+    assert!(protect_login("invalid".to_owned()).is_err());
+    assert_eq!(env!("CARGO_PKG_NAME"), "bonfire");
+}
+
 fn main() {
     tauri::Builder::default()
         // Второй запуск показывает уже открытое окно.

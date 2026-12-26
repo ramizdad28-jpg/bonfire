@@ -1,4 +1,5 @@
-# Windows UI Automation, bound exclusively to the preview process we start.
+# Windows UI Automation bound exclusively to the Zareg process started in this job.
+param([ValidateSet("Preview","Baseline","Installed")][string]$Mode = "Preview")
 # A release WebView does not expose a debug port. Nothing is enabled in the binary.
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or -not $IsWindows) { throw 'Hosted Windows only' }
@@ -13,8 +14,16 @@ public static class PreviewFrame {
 }
 '@
 $dir = New-Item -ItemType Directory -Force -Path 'evidence'
-$exe = (Resolve-Path 'target/preview11/portable/Zareg Preview.exe').Path
-$env:WEBVIEW2_USER_DATA_FOLDER = [IO.Path]::GetFullPath('target/preview11/test-profile')
+if ($Mode -eq "Preview") {
+    $exe = (Resolve-Path 'target/preview11/portable/Zareg Preview.exe').Path
+    $env:WEBVIEW2_USER_DATA_FOLDER = [IO.Path]::GetFullPath('target/preview11/test-profile')
+    $title = 'Zareg Preview'
+    $demoButton = 'Открыть демо'
+} else {
+    $exe = (Resolve-Path 'target/upgrade/Zareg/bonfire.exe').Path
+    $title = 'Zareg'
+    $demoButton = 'Посмотреть демо без ключа'
+}
 $tree = [System.Windows.Automation.TreeScope]::Descendants
 function Find-PreviewNode([string]$Label, [string]$Type = '') {
     $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $Label)
@@ -56,12 +65,23 @@ function Save-PreviewFrame([string]$Name) {
     if ($rendered) {
         $bmp.Save((Join-Path $dir.FullName "$Name.png"),[System.Drawing.Imaging.ImageFormat]::Png)
         $colors = [Collections.Generic.HashSet[int]]::new()
+        $bright = 0
+        $samples = 0
         for ($x=0; $x -lt $bmp.Width; $x+=14) {
-            for ($y=0; $y -lt $bmp.Height; $y+=14) { $null = $colors.Add($bmp.GetPixel($x,$y).ToArgb()) }
+            for ($y=0; $y -lt $bmp.Height; $y+=14) {
+                $pixel = $bmp.GetPixel($x,$y)
+                $null = $colors.Add($pixel.ToArgb())
+                if ($pixel.GetBrightness() -gt 0.62) { $bright++ }
+                $samples++
+            }
         }
-        Write-Output "$Name sampled $($colors.Count) distinct colors"
+        Write-Output "$Name sampled $($colors.Count) distinct colors, $bright / $samples light pixels"
+        if ($Name -in @('windows-start','windows-reopened') -and $Mode -eq 'Installed' -and ($colors.Count -lt 12 -or $bright -lt 0.5*$samples)) {
+            throw 'The previously selected light theme is missing after installation'
+        }
     }
     $bmp.Dispose()
+    if (-not $rendered) { throw 'No frame returned by the test window' }
 }
 function Start-PreviewInstance {
     $script:app = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru
@@ -71,9 +91,9 @@ function Start-PreviewInstance {
         if ($app.MainWindowHandle -ne 0) { break }
         Start-Sleep -Milliseconds 200
     }
-    if ($app.MainWindowHandle -eq 0 -or $app.MainWindowTitle -ne 'Zareg Preview') { throw 'No preview window' }
+    if ($app.MainWindowHandle -eq 0 -or $app.MainWindowTitle -ne $title) { throw 'No preview window' }
     $script:root = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    $null = Find-PreviewNode 'Открыть демо' 'Button'
+    $null = Find-PreviewNode $demoButton 'Button'
     Start-Sleep -Milliseconds 250
 }
 function Stop-PreviewInstance {
@@ -84,13 +104,31 @@ function Stop-PreviewInstance {
 }
 try {
     Start-PreviewInstance
+    if ($Mode -eq 'Baseline') {
+        $null = Find-PreviewNode 'Зайти' 'Button'
+        Save-PreviewFrame 'windows-before'
+        Invoke-PreviewButton $demoButton
+        Invoke-PreviewButton 'Настройки'
+        Invoke-PreviewButton 'Темы'
+        Invoke-PreviewButton 'Light'
+        Start-Sleep -Milliseconds 750
+        Save-PreviewFrame 'windows-before-light'
+        Write-Output 'PASS launched the published v1.0.0 application and selected Light'
+        return
+    }
+    if ($Mode -eq 'Installed') {
+        $null = Find-PreviewNode 'Войти' 'Button'
+        $null = Find-PreviewNode 'Ключ' 'Edit'
+        Start-Sleep -Milliseconds 850
+    }
     Save-PreviewFrame 'windows-start'
     Invoke-PreviewButton 'Открыть справку без интернета'
     $null = Find-PreviewNode 'Как переключить канал связи?'
     $null = Find-PreviewNode 'Что делать, если я запретил доступ?'
+    if ($Mode -eq 'Installed') { $null = Find-PreviewNode 'Zareg 1.1.0' }
     Save-PreviewFrame 'windows-faq'
     Invoke-PreviewButton 'Закрыть настройки'
-    Invoke-PreviewButton 'Открыть демо'
+    Invoke-PreviewButton $demoButton
     $null = Find-PreviewNode 'Ребят, сегодня собираемся?'
     Save-PreviewFrame 'windows-chat'
     $inputField = Find-PreviewNode 'Сообщение' 'Edit'
@@ -121,7 +159,13 @@ try {
     Invoke-PreviewButton 'Закрыть настройки'
     Stop-PreviewInstance
     Start-PreviewInstance
-    Invoke-PreviewButton 'Открыть демо'
+    if ($Mode -eq 'Installed') {
+        $null = Find-PreviewNode 'Войти' 'Button'
+        Start-Sleep -Milliseconds 850
+        Save-PreviewFrame 'windows-reopened'
+        Write-Output 'PASS installed 1.1.0: login, Light preference from 1.0.0 and separate preview settings on second launch'
+    }
+    Invoke-PreviewButton $demoButton
     $null = Find-PreviewNode 'Включить микрофон' 'Button'
     Invoke-PreviewButton 'Настройки'
     Invoke-PreviewButton 'Внешний вид'
